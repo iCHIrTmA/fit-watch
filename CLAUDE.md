@@ -1,0 +1,264 @@
+# fit-watch — project brief for Claude Code
+
+fit-watch is a personal agent that lives on a Fly.io Sprite. A visitor gives it
+**any watch** (official product link, model/reference number, or pasted specs) plus
+**photos of their wrist** (and optionally their wrist measurements). The agent
+researches the watch, builds it in 3D at true scale, and returns **10 photorealistic
+images of that watch on their wrist**, plus a short **fit verdict** (does it overhang,
+how it wears, thickness under a cuff).
+
+This is a **prototype for the Fly.io Hack-mas hackathon**, not a product.
+
+---
+
+## 1. Hard constraints
+
+- **Deadline:** submit on **Dec 28 or Dec 29, 2026** (hackathon closes Jan 1, 11:59 pm PST).
+- **Hackathon rules:** must run on a Sprite, must use at least one Sprites connector,
+  and all project code must be written during Hack-mas (from Dec 26, 00:00 PST).
+  Write all code fresh. Do not copy older prototype scripts; this brief only carries
+  measurements and lessons, not code.
+- **Output:** images only (no video). **10 images per order.**
+  1–10 wrist photos in → one full image per photo; spare slots are filled with
+  close-up crops/variants of those renders (e.g. a tighter crop on the watch head,
+  a second hand position).
+- **Wait time:** target **≤ 60 s** from submit to all 10 images; **hard cap 90 s**.
+  Lower render quality before exceeding 60 s. Use Replicate (GPU) **only** if CPU
+  rendering cannot meet 90 s (current measurements say it can — see §2).
+- **Realism is the product.** Correct true-to-spec dimensions, real dial print,
+  believable steel/glass/leather, lighting that matches the photo, contact with skin.
+- **Public, no payments, no accounts.** Needs rate limiting and auto-deletion of uploads.
+- **Scale:** no coin/card required. Use the visitor's measurements (wrist circumference
+  and/or flat wrist width). If none are given, estimate (see §7).
+
+## 2. Environment (already set up)
+
+- Sprite: `fit-watch-agent` (Sprites 2, region iad). 8 vCPU, ~8 GB usable RAM,
+  99 GB disk. Ubuntu ("resolute"). `free` misreports memory (shows ~7 GB "used");
+  real allocation of 3 GB works fine.
+- System Python is 3.14 → **do not use it for Blender**. Use the venv:
+  `source ~/fitwatch-env/bin/activate` (Python 3.13.18, created with uv).
+- Installed in the venv: `bpy 5.3.1` (Blender as a Python module), `opencv-contrib-python 5.1`,
+  `mediapipe 1.5`, `numpy 2.5`, `fastapi`, `uvicorn`, `pillow`, `requests`.
+  Do **not** install `opencv-python-headless` alongside (conflicts with mediapipe's opencv-contrib).
+- apt libs already installed for bpy/cv2: libx11-6 libxrender1 libxxf86vm1 libxfixes3 libxi6
+  libxkbcommon0 libsm6 libice6 libgl1 libegl1 libglib2.0-0t64.
+- **Render benchmark:** Cycles CPU, 700×700, 24 samples + OIDN denoise, metal sphere +
+  glass disc → **2.3 s**. Expect a full watch scene at 3–4× that (≈7–10 s per image).
+- **Free plan: 3 Sprites total.** Plan: `fit-watch-agent` (web + agent + also renders),
+  `fit-watch-render-1`, `fit-watch-render-2` (forked from a checkpoint of a prepared
+  render Sprite). A fork copies the **disk only**, not memory or processes, so each
+  worker starts its render server at boot (systemd unit) and pre-imports bpy.
+- Keep a Sprite awake during a job (`sprite-env keep-awake --for 10m`), otherwise it
+  can sleep ~30 s after activity stops.
+
+## 3. Connectors (Fly Sprites gateway)
+
+Keys never enter the Sprite. Call:
+
+```
+https://api.sprites.dev/v1/gateway/<provider>/<connection_id>/<path>
+```
+
+No Authorization header; the gateway identifies the Sprite. List what this Sprite can
+use: `GET https://api.sprites.dev/v1/gateway/list` (gives provider names + `conn_…` ids).
+Read connection ids from that list at startup — don't hard-code them.
+
+- **Anthropic** → `/v1/messages` (header `anthropic-version: 2023-06-01`).
+  Models: `claude-sonnet-5-5` for spec extraction + vision (picking/validating the
+  face-on product photo); `claude-haiku-5-5` for chat replies and the fit verdict.
+- **Firecrawl** → only `POST /v2/scrape`, `POST /v2/search`, `POST /v2/map` are forwarded.
+  Gateway timeout 120 s. Free plan 1,000 credits/month: scrape = 1 credit/page,
+  search = 2 credits/10 results. Cache everything.
+
+## 4. User flow / UI
+
+Single page (served by FastAPI on the agent Sprite, public service URL):
+1. Watch box (one free-text field): URL, reference number, or pasted spec text.
+   Optional: upload watch photos.
+2. Wrist photos: 1–10 images. Guidance text: back of the left wrist, hand visible,
+   good light, phone ~20–30 cm away, sharp focus.
+3. Optional measurements: wrist circumference (cm or in) and flat wrist width (mm).
+4. Submit → live progress (looking up watch → analysing photos → rendering n/10) →
+   gallery of 10 images (download each / zip) + chat panel showing the spec sheet the
+   agent found and its fit verdict. Visitor can ask follow-up questions in chat.
+
+## 5. Architecture / files
+
+```
+fit-watch/
+  app.py            FastAPI: routes, upload handling, job state (SQLite), static UI, rate limit
+  agent.py          orchestration: run lookup ∥ wrist analysis, dispatch renders, collect, chat
+  gateway.py        connector discovery + thin clients for Anthropic and Firecrawl
+  watch_lookup.py   any input → WatchSpec JSON + product images; cache by reference number
+  dial_texture.py   face-on product photo → dial.png (hands removed) + hands outline polygons
+  watch_model.py    bpy: parametric watch from WatchSpec (+ dial texture, hands, strap)
+  wrist_pose.py     photo + measurements → camera intrinsics + 4×4 watch pose + wrist proxy params
+  lighting.py       photo → equirect HDR environment for Cycles
+  render_worker.py  resident bpy server on each Sprite: receives job, renders cropped RGBA PNG
+  composite.py      plate + render → final JPEG (strap clipping, grain, sharpness match)
+  fit.py            fit verdict from WatchSpec + wrist measurements
+  static/           index.html, app.js, styles.css
+  data/watches/<ref>/  spec.json, product.jpg, dial.png, hands.json (cache)
+  data/jobs/<id>/      uploads + outputs (delete after 24 h)
+```
+
+### WatchSpec (JSON)
+
+```json
+{
+  "brand": "Seiko", "model": "Presage Craftsmanship Series", "reference": "SPB495J1",
+  "case_shape": "round",
+  "case_diameter_mm": 40.2, "lug_to_lug_mm": 48.0, "thickness_mm": 12.1,
+  "lug_width_mm": 20, "crystal": "dual-curved sapphire",
+  "case_finish": "polished", "case_color": "steel",
+  "dial_color": "white enamel", "hands_color": "blued",
+  "strap": {"type": "leather", "color": "black", "stitching": "grey"},
+  "crown_side": "right",
+  "product_image_url": "...", "source_urls": ["..."],
+  "estimated_fields": ["lug_to_lug_mm"]
+}
+```
+
+Missing lug-to-lug → estimate ≈ 1.19 × diameter for a round dress case; flag it as
+estimated. Bracelets: render the matching-colour strap for now and say so in chat.
+Prototype scope: **round, three-hand (+ small seconds/subdial) watches on straps**.
+
+## 6. The watch model (lessons from the SPB495 prototype)
+
+Coordinate frame (watch local): **X → 3 o'clock (toward the hand), Y → 12 o'clock,
+Z → out of the dial; origin = centre of the caseback where it touches skin. Units mm**
+(set `scene.unit_settings.scale_length = 0.001` so depth of field is physical).
+On a left wrist: crown points toward the hand, 12 o'clock points away from the wearer.
+
+Reference proportions measured for the SPB495 (40.2 mm, 48 mm L2L, 12.1 mm, 20 mm lugs).
+Scale these: radii by diameter/40.2, heights by thickness/12.1, lug length by L2L/48.
+
+- **Case** = lathe (revolve) of profile (r, z), polished steel:
+  `(0,0) (13,0) (15.5,0.2) (16.8,0.7) (17.3,1.3) (17.5,2.0) (17.6,2.25) (18.4,2.3) (18.6,2.33)
+  (19.3,2.6) (19.8,3.15) (20.05,3.95) (20.15,4.9) (20.12,5.9) (20.0,6.7) (19.75,7.4) (19.55,7.8)
+  (19.45,7.93) (19.32,8.04) (18.6,8.9) (18.0,9.55) (17.8,9.76) (17.68,9.86) (17.58,9.88) (17.5,9.84)
+  (17.47,9.6) (17.46,8.0) (17.4,7.62) (16.9,7.56)` — wide sloped polished bezel, curved mid-case,
+  stepped caseback. Use ~192 segments, edge-split ~38°.
+- **Dial** disc r = 17.45 at z = 7.62, planar UVs, image texture. Material: base = texture,
+  roughness 0.3, **coat weight 1.0, coat roughness 0.02** (glossy enamel), tiny noise bump on coat.
+  Dial radius ≈ 0.865 × case radius in plan view.
+- **Hands**: real geometry, not a textured card. Extrude the hand outlines from the dial
+  photo: main hands at z 8.15–8.35, subdial hand 7.66–7.80, central pinion. Blued steel:
+  base (0.012, 0.045, 0.26), metallic 1.0, roughness 0.10, light coat. (Bright blue looks fake.)
+  If hands can't be isolated by colour/contrast, leave them printed in the dial texture.
+- **Crystal**: **thin** dual-curved shell (not a solid block — a solid box crystal made a
+  distorted grey band across the dial). Outer surface centre z 11.6 → edge 10.96 at r 16.9,
+  short wall to z 9.9 at r 17.45; inner surface ≈ 0.9 mm below, parallel. Glass: transmission 1,
+  roughness 0, IOR 1.5. **`visible_shadow = False`** on the crystal (otherwise the dial goes dark).
+- **Lugs**: 4 extruded side profiles (y, z), thickness in x from 10.05 to 12.95 (strap gap =
+  lug width): `(14,2.9) (14,7.95) (16.5,7.9) (18.5,7.55) (20.5,6.85) (22.3,5.85) (23.5,4.85)
+  (24,3.95) (23.92,3.05) (23.45,2.45) (22,2.22) (20,2.36) (18,2.6)`. Bevel 0.75 mm, 6 segments,
+  angle-limited; edge-split 32°. Spring bar at y = ±21.5, z ≈ 3.9.
+- **Crown**: fluted onion crown at z = 5.0 on +X: lathe along X of
+  `(0,21.2) (2.55,21.2) (2.9,21.45) (3.02,21.9) (3.02,23.2) (2.95,23.7) (2.72,24.3) (2.25,24.8)
+  (1.4,25.12) (0,25.22)`, radius × (1 + 0.045·cos 24θ) on the cylindrical part; stem r 1.25.
+- **Steel**: base (0.66, 0.66, 0.67), metallic 1, roughness from noise mapped 0.055–0.11
+  (avoids CG-perfect highlights).
+- **Strap**: mesh swept along a path from the spring bar, Bézier into an offset curve of the
+  wrist cross-section, then following the wrist down; rounded-rect section, width = lug width
+  tapering −2 mm over 45 mm, thickness 3.7 → 3.0 mm (padded at lugs). Black calf: base 0.0075,
+  roughness ~0.45–0.65 (noise), specular 0.13, pores = Voronoi on **object** coordinates (UV
+  coordinates stretch it), wrinkle noise bump, glossier painted edges (v < 0.02 or > 0.98),
+  grey stitches 2 mm from edges (dash 2.4 mm, 68 % thread, colour 0.2).
+- **Wrist proxy** (shadow catcher + occluder + skin reflections): superellipse cross-section
+  in (y, z), extruded along X: half-width from measured flat wrist width (≈ 26.5 mm for a
+  178 mm wrist), half-depth ≈ 22.5 mm, exponent 3.2, centre z = −depth + 0.7 (watch presses
+  0.7 mm into skin). `is_shadow_catcher = True`; base colour = skin colour sampled from the
+  photo (sRGB → linear, × 0.85) so polished steel reflects the right skin tone.
+
+## 7. Wrist pose without a coin (riskiest part — test early)
+
+Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.
+
+- **Intrinsics from EXIF**: iPhone 14 main camera = 5.7 mm lens, f/1.5, sensor long side
+  7.59 mm → `f_px = 5.7 / 7.59 × long_side_px` (≈ 3028 px for 4032 px). Apply EXIF rotation
+  first. If EXIF is missing, assume a 26 mm-equivalent lens.
+- **Landmarks**: MediaPipe Hands (wrist = 0, index MCP = 5, middle MCP = 9, pinky MCP = 17).
+  Use its 3D world landmarks for the back-of-hand plane orientation.
+- **Arm outline**: skin mask (HSV), then morphological **opening with a ~45 px (at ~1000 px
+  scale) ellipse to remove thin structures** (wooden chair legs were skin-coloured and broke
+  the arm axis), keep the largest component, close small gaps, fill holes. Forearm axis =
+  Huber line fit through the midpoint of the **longest skin run** in each column near the wrist.
+- **Watch position**: on the forearm axis, 1.5–2.5 cm proximal to the wrist landmark (just
+  above the ulnar bone), on the dorsal surface.
+- **Scale**: wrist flat width (mm) vs. measured silhouette width (px) at the watch position.
+  Width from measurements: use the flat width if given; else ≈ 0.31–0.32 × circumference
+  (178 mm → ~56 mm). No measurements → estimate from hand landmarks (knuckle span 5–17 ≈
+  80 mm adult average) and default circumference 17 cm.
+- **Orientation**: Z (dial normal) = outward normal of the dorsal wrist surface (from the
+  hand-plane normal blended with the silhouette geometry), X = forearm axis toward the hand
+  projected into that plane, Y = Z × X. Validate on the user's coin photos (`data/test/`):
+  the 24 mm coin gives ground-truth scale and tilt — report error in mm and degrees.
+- (Optional path if a coin/card IS present: fit an ellipse to the coin's **top face only**
+  (drop the rim on the lower side), rotate a virtual camera to look straight at the coin to
+  remove perspective skew, tilt = arccos(b/a), depth = f × 12 mm / a.)
+
+## 8. Lighting, render, composite
+
+- **Lighting**: build an equirect HDR from the photo: Blender maps u = atan2(y, −x)/2π + 0.5,
+  v = elevation/π + 0.5. With the camera at the origin looking down −Z, zenith = behind the
+  camera (ceiling + the photographer), nadir = what's behind the arm. Wrap the blurred photo
+  background around the horizon, add a soft warm-white ceiling, 1–2 lamps (estimate from
+  highlights on the skin), and a **dark blob near the zenith for the photographer + phone** —
+  its reflection in steel and crystal is a big realism cue. World strength ≈ 2.15 for an indoor
+  ISO-400 photo; then match exposure to the plate.
+- **Camera**: lens 5.7 mm, sensor fit to the long side, DOF on, focus = watch depth, f/1.5.
+- **Cycles**: CPU, OIDN denoise, adaptive sampling, film transparent, Standard view transform,
+  caustics off, `blur_glossy` 0.5, bounces max 10 / glossy 6 / transmission 10.
+  Render only a border around the projected watch+strap bbox (pixel-aligned ints, crop on);
+  record the offset. Start at 32–64 samples and tune to the time budget.
+- **Composite**: 16-bit straight-alpha PNG over the plate.
+  - Feather the render's alpha to 0 over ~35 px at the crop edges (else a rectangular
+    shadow seam appears on the skin).
+  - Final alpha = render alpha × max(arm mask, head hull). Head hull = convex hull of the
+    projected case cylinder + lugs + crown (the case may legitimately rise above the wrist
+    silhouette; the strap must not hang past the arm). Erode the arm mask ~5 px.
+  - 0.5 px blur (× image scale) and sensor grain (σ ≈ 2.6 luma + 1.2 chroma) on inserted pixels.
+- **Dial texture** (`dial_texture.py`): find the case circle (Hough), crop the dial
+  (≈ 0.865 × case radius); hands = pixels differing from the dial colour (blue for blued hands)
+  → dilate ~17 px → inpaint; flatten illumination by dividing by a morphological-closing +
+  Gaussian background; under the hands fill with a **closing-based** level (a max/dilate fill
+  left bright streaks); upscale 2× + unsharp mask. Save hand outlines (approxPolyDP) as
+  polygons in mm for extrusion.
+
+## 9. Performance plan (≤ 60 s target, 90 s cap)
+
+| Stage | Where | Budget |
+|---|---|---|
+| upload + EXIF + resize to ~2,000 px long side | agent | 2–3 s |
+| watch lookup (cached = 0 s; new ≈ 15–25 s) ∥ wrist pose (1–2 s/photo) | agent | ≤ 25 s |
+| 10 renders split 4 / 3 / 3 across the 3 Sprites, ~7–10 s each | all | 25–35 s |
+| composite + grain | agent | 1–2 s each |
+
+Pre-build and cache a handful of popular references (SPB495J1 first). Log per-stage timings
+for every job and show them in a debug panel.
+
+## 10. Safeguards (public demo)
+
+Per-IP rate limit (e.g. 3 orders/hour), daily global cap, Sprite spend limit,
+max 10 photos × 15 MB, reject photos with no hand/wrist detected, delete
+`data/jobs/*` after 24 h, never log photo contents.
+
+## 11. Milestones
+
+- **Day 1 (Dec 26):** `python watch_lookup.py "Seiko SPB495"` and
+  `python watch_lookup.py <seiko url>` → spec.json + product image + dial.png;
+  `python watch_model.py data/watches/SPB495J1` → renders a studio test image of the 3D watch.
+- **Day 2 (Dec 27):** `python run_order.py <photos…> --watch SPB495J1 --wrist-cm 17.8` →
+  10 composited images in < 90 s on the 3 Sprites; pose error checked on the coin photos.
+- **Day 3 (Dec 28):** web UI + chat + fit verdict, tune toward 60 s and realism,
+  rate limits, demo recording, post on X tagging @flydotio, submit.
+- **Dec 29:** buffer only.
+
+## 12. Test data
+
+Put in `data/test/`: the user's wrist photos (iPhone 14, 3024×4032 after EXIF rotation;
+three of them have an old ₱1 coin, 24 mm, on the wrist for ground truth) and the SPB495J1
+product photos (official face-on white-background image is the dial source). The user's
+wrist: 7 in (178 mm) circumference, flat width ≈ 55–57 mm from the coin photos, left wrist.
