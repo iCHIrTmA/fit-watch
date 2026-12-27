@@ -233,7 +233,7 @@ def build_strap(spec, scale, wrist):
         c = (.2, .2, .2) if any(w in stitch.lower() for w in ("white", "grey", "gray")) else pick(COLORS, stitch, (.2,) * 3)
         thread = Mat("thread", Base_Color=c, Roughness=.7).m
     lug_w = spec["lug_width_mm"]
-    path, s = strap_path(scale["strap_y"], scale["strap_z"], wrist, 1.65)
+    path, s = strap_path(scale["strap_y"], scale["strap_z"], wrist, wrist.get("strap_gap", 1.65))
     tan = np.gradient(path, axis=0)
     tan /= np.linalg.norm(tan, axis=1)[:, None]
     nor = np.c_[-tan[:, 1], tan[:, 0]]

@@ -213,9 +213,23 @@ Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per p
   (drop the rim on the lower side), rotate a virtual camera to look straight at the coin to
   remove perspective skew, tilt = arccos(b/a), depth = f × 12 mm / a.)
 
+### Day 2 lessons (Dec 27)
+
+- Extra installs: `scipy` (venv) and apt `libgles2` (MediaPipe needs it). The hand model downloads to `data/models/`.
+- MediaPipe finds these cropped hands only with a wide border (450-900 px at 1000 px scale). Across 24 padded or
+  rotated copies it tells reliably that the palm or thumb side is showing, but its roll angle is off by 20-30 deg
+  on the coin photos. Roll is the weak link; Claude vision is the intended source, landmarks the fallback.
+- Wrist section that fits the coins: half-width = flat/2 - 1.5, depth ratio 0.74, exponent 2.8. With the right roll,
+  scale is within 2 % (leave-one-out). The forearm falls 18 deg away from the camera toward the hand.
+  All of this is fitted to one wrist (three photos).
+- Watch centre is 38 mm up the arm from where the hand starts to widen.
+- Lighting: use the skin across the wrist as the light probe; keep the surroundings at the brightness the photo
+  recorded. Lamp radius 8 deg, at least 35 deg above the dial.
+- Coin truth: the coin's face is nearly colourless and its rim reflects skin, so a strict chroma threshold isolates it.
+
 ## 8. Lighting, render, composite
 
-- **Lighting**: build an equirect HDR from the photo: Blender maps u = atan2(y, −x)/2π + 0.5,
+- **Lighting**: build an equirect HDR from the photo: Blender maps u = 0.5 − atan2(y, x)/2π (measured),
   v = elevation/π + 0.5. With the camera at the origin looking down −Z, zenith = behind the
   camera (ceiling + the photographer), nadir = what's behind the arm. Wrap the blurred photo
   background around the horizon, add a soft warm-white ceiling, 1–2 lamps (estimate from

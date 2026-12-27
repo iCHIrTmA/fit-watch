@@ -12,6 +12,7 @@ positive when the thumb side comes into view.
   roll                 Claude vision, or MediaPipe hand landmarks when that is unavailable
 """
 import argparse
+import atexit
 import base64
 import os
 import time
@@ -162,6 +163,7 @@ def landmarker():
         _landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(MODEL)), num_hands=1,
             min_hand_detection_confidence=.05, min_hand_presence_confidence=.05))
+        atexit.register(_landmarker.close)
     return _landmarker
 
 
@@ -316,7 +318,8 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None
     origin = C + Z * (b - SINK)
     return {"R": R, "t": origin, "f_px": f, "size": (w, h), "roll": roll, "roll_source": how, "scale_source": source,
             "px_per_mm": f / -origin[2], "station": station / k, "mask": mask, "half_px": half_px / k, **info,
-            "wrist": {"half_width": a, "half_depth": b, "exponent": EXPONENT, "sink": SINK}, "seconds": time.time() - t0}
+            "wrist": {"half_width": a, "half_depth": b, "exponent": EXPONENT, "sink": SINK,
+                      "strap_gap": .4}, "seconds": time.time() - t0}
 
 
 def project(P, f, size):
