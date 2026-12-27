@@ -1,0 +1,479 @@
+"""Parametric 3D watch from a WatchSpec (Blender/Cycles).
+
+    python watch_model.py data/watches/SPB495J1 --out out/studio_spb495.png
+
+Watch frame, in mm: X -> 3 o'clock, Y -> 12 o'clock, Z -> out of the dial,
+origin = centre of the caseback where it touches skin.
+Reference proportions are the SPB495 and are scaled so the overall size matches the spec.
+"""
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import bpy  # must come first: it provides bmesh and mathutils
+import bmesh
+import numpy as np
+from mathutils import Vector
+
+CASE = [(0, 0), (13, 0), (15.5, .2), (16.8, .7), (17.3, 1.3), (17.5, 2.0), (17.6, 2.25), (18.4, 2.3), (18.6, 2.33),
+        (19.3, 2.6), (19.8, 3.15), (20.05, 3.95), (20.15, 4.9), (20.12, 5.9), (20.0, 6.7), (19.75, 7.4), (19.55, 7.8),
+        (19.45, 7.93), (19.32, 8.04), (18.6, 8.9), (18.0, 9.55), (17.8, 9.76), (17.68, 9.86), (17.58, 9.88),
+        (17.5, 9.84), (17.47, 9.6), (17.46, 8.0), (17.4, 7.62), (16.9, 7.56), (0, 7.56)]
+LUG = [(14, 2.9), (14, 7.95), (16.5, 7.9), (18.5, 7.55), (20.5, 6.85), (22.3, 5.85), (23.5, 4.85), (24, 3.95),
+       (23.92, 3.05), (23.45, 2.45), (22, 2.22), (20, 2.36), (18, 2.6)]
+CROWN = [(0, 19.95), (2.85, 19.95), (3.25, 20.15), (3.38, 20.5), (3.38, 21.55), (3.3, 21.95), (3.05, 22.4), (2.52, 22.77),
+         (1.57, 23.0), (0, 23.08)]
+FLARE = .18  # mm of extra lug width per mm toward the case
+METALS = {"rose": (.72, .42, .30), "yellow": (.78, .56, .24), "gold": (.78, .56, .24), "bronze": (.45, .28, .14),
+          "black": (.03, .03, .032), "titanium": (.42, .41, .40)}
+COLORS = {"black": (.0075, .0075, .008), "brown": (.06, .022, .009), "tan": (.25, .11, .04), "navy": (.006, .012, .04),
+          "blue": (.01, .025, .09), "grey": (.09, .09, .09), "gray": (.09, .09, .09), "white": (.6, .6, .58),
+          "green": (.012, .035, .016), "red": (.16, .01, .01), "beige": (.4, .3, .2), "cream": (.5, .44, .33),
+          "burgundy": (.06, .006, .01), "orange": (.4, .1, .01)}
+
+
+def pick(table, name, default):
+    name = (name or "").lower()
+    return next((v for k, v in table.items() if k in name), default)
+
+
+# ---------- geometry ----------
+
+def add_mesh(name, verts, faces, mats, sharp=None, mat_index=None, bevel=None):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(map(float, v)) for v in verts], [], faces)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    for m in mats if isinstance(mats, (list, tuple)) else [mats]:
+        me.materials.append(m)
+    if mat_index is not None:
+        me.polygons.foreach_set("material_index", mat_index)
+    me.shade_smooth()
+    if sharp:
+        me.set_sharp_from_angle(angle=math.radians(sharp))
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    if bevel:
+        b = ob.modifiers.new("bevel", "BEVEL")
+        b.width, b.segments, b.limit_method, b.angle_limit = bevel, 6, "ANGLE", math.radians(35)
+        b.harden_normals = True
+    return ob
+
+
+def lathe(name, profile, mat, seg=192, sharp=38, axis="z", centre=(0, 0, 0), closed=False, flute=None):
+    """Revolve (r, h). Points on the axis become a single vertex."""
+    verts, rings = [], []
+    ang = np.linspace(0, 2 * np.pi, seg, endpoint=False)
+    for r, h in profile:
+        if r < 1e-6:
+            rings.append([len(verts)] * seg)
+            verts.append((0, 0, h))
+            continue
+        rr = np.full(seg, r) * (1 + (flute(r, h) if flute else 0) * np.cos(24 * ang))
+        rings.append(range(len(verts), len(verts) + seg))
+        verts += list(zip(rr * np.cos(ang), rr * np.sin(ang), np.full(seg, h)))
+    faces = []
+    n = len(rings)
+    for i in range(n if closed else n - 1):
+        a, b = rings[i], rings[(i + 1) % n]
+        for j in range(seg):
+            k = (j + 1) % seg
+            f = list(dict.fromkeys((a[j], a[k], b[k], b[j])))
+            if len(f) > 2:
+                faces.append(f)
+    v = np.array(verts)
+    if axis == "x":
+        v = v[:, [2, 0, 1]]
+    return add_mesh(name, v + np.array(centre), faces, mat, sharp)
+
+
+def lug(poly_yz, sx, sy, inner, outer, tip, mat, bevel):
+    """Extruded side profile whose outer face flares toward the case; its root is buried in the case wall."""
+    n = len(poly_yz)
+    v = [(sx * inner, sy * y, z) for y, z in poly_yz]
+    for y, z in poly_yz:
+        yo = tip - (tip - y) * 1.25
+        v.append((sx * (outer + FLARE * (tip - yo)), sy * yo, z))
+    f = [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1))]
+    f += [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+    return add_mesh("lug", v, f, mat, 32, bevel=bevel)
+
+
+def plate(name, polys, z0, z1, mat, edge=.035):
+    """Flat hand cut from outline polygons, with softly rounded edges."""
+    cu = bpy.data.curves.new(name, "CURVE")
+    cu.dimensions, cu.fill_mode = "2D", "BOTH"
+    cu.extrude, cu.bevel_depth, cu.bevel_resolution, cu.offset = (z1 - z0) / 2 - edge, edge, 2, -edge
+    for p in polys:
+        sp = cu.splines.new("POLY")
+        sp.points.add(len(p) - 1)
+        sp.points.foreach_set("co", [c for x, y in p for c in (x, y, 0, 1)])
+        sp.use_cyclic_u = True
+    cu.materials.append(mat)
+    ob = bpy.data.objects.new(name, cu)
+    ob.location.z = (z0 + z1) / 2
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+# ---------- materials ----------
+
+class Mat:
+    """Small helper around a Principled node tree."""
+
+    def __init__(self, name, **inputs):
+        self.m = bpy.data.materials.new(name)
+        self.t = self.m.node_tree
+        self.b = next(n for n in self.t.nodes if n.type == "BSDF_PRINCIPLED")
+        self.set(self.b, **inputs)
+
+    @staticmethod
+    def set(node, **inputs):
+        for k, v in inputs.items():
+            k = k.replace("_", " ")
+            node.inputs[k].default_value = (*v, 1) if isinstance(v, tuple) and len(v) == 3 else v
+
+    def node(self, kind, **inputs):
+        n = self.t.nodes.new("ShaderNode" + kind)
+        self.set(n, **inputs)
+        return n
+
+    def link(self, a, b):
+        self.t.links.new(a, b)
+
+    def noise(self, scale, detail=3.0):
+        """Noise in object space (mm)."""
+        co = self.node("TexCoord")
+        n = self.node("TexNoise", Scale=scale, Detail=detail)
+        self.link(co.outputs["Object"], n.inputs["Vector"])
+        return n.outputs[0]
+
+    def ramp(self, src, lo, hi, a=0.3, b=0.7):
+        r = self.node("MapRange")
+        for i, v in enumerate((a, b, lo, hi), 1):
+            r.inputs[i].default_value = v
+        self.link(src, r.inputs[0])
+        return r.outputs[0]
+
+    def bump(self, height, strength, distance, normal=None, target="Normal"):
+        b = self.node("Bump", Strength=strength, Distance=distance)
+        self.link(height, b.inputs["Height"])
+        if normal:
+            self.link(normal, b.inputs["Normal"])
+        self.link(b.outputs[0], self.b.inputs[target])
+        return b.outputs[0]
+
+
+def metal(name, color, lo=.055, hi=.11):
+    m = Mat(name, Base_Color=color, Metallic=1.0)
+    m.link(m.ramp(m.noise(.35), lo, hi), m.b.inputs["Roughness"])
+    return m.m
+
+
+def leather(color):
+    m = Mat("leather", Base_Color=color, Specular_IOR_Level=.26)
+    m.link(m.ramp(m.noise(.8), .45, .65), m.b.inputs["Roughness"])
+    co = m.node("TexCoord")
+    vo = m.node("TexVoronoi", Scale=2.6)
+    m.link(co.outputs["Object"], vo.inputs["Vector"])
+    n = m.bump(m.ramp(vo.outputs["Distance"], 0, 1, 0, .5), .55, .10)
+    m.bump(m.noise(.55, 7), .75, .55, n)
+    return m.m
+
+
+def dial_material(png):
+    m = Mat("dial", Roughness=.3, Coat_Weight=1.0, Coat_Roughness=.02)
+    im = m.node("TexImage")
+    im.image = bpy.data.images.load(str(Path(png).resolve()))
+    im.interpolation = "Cubic"
+    m.link(im.outputs[0], m.b.inputs["Base Color"])
+    m.bump(m.noise(.25, 1), .05, .02, target="Coat Normal")
+    return m.m
+
+
+# ---------- strap ----------
+
+def strap_path(start_y, start_z, wrist, gap, end_deg=179.99, step=.35):
+    """Centre line (y, z) on the +Y side: spring bar -> offset wrist curve -> underside."""
+    a, b, n = wrist["half_width"] + gap, wrist["half_depth"] + gap, wrist["exponent"]
+    cz = -wrist["half_depth"] + wrist["sink"]
+    th = np.radians(np.linspace(20, end_deg, 900))
+    c, s = np.cos(th), np.sin(th)
+    curve = np.c_[a * np.abs(s) ** (2 / n), cz + np.sign(c) * b * np.abs(c) ** (2 / n)]
+    # join where the wrist has turned well downward, so the strap leaves the lugs in one smooth bend
+    slope = np.gradient(curve, axis=0)
+    slope /= np.linalg.norm(slope, axis=1)[:, None]
+    ok = (slope[:, 1] < -.93) & (curve[:, 1] < start_z - 5)
+    j = int(np.argmax(ok))
+    p0, p3 = np.array([start_y, start_z]), curve[j]
+    L = np.linalg.norm(p3 - p0)
+    d0 = np.array([.97, -.24])
+    p1, p2 = p0 + d0 * L * .42, p3 - slope[j] * L * .42
+    t = np.linspace(0, 1, 200)[:, None]
+    bez = (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3
+    path = np.r_[bez, curve[j + 1:]]
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+    q = np.arange(0, s[-1], step)
+    return np.c_[np.interp(q, s, path[:, 0]), np.interp(q, s, path[:, 1])], q
+
+
+def build_strap(spec, scale, wrist):
+    st = spec.get("strap") or {}
+    color = pick(COLORS, st.get("color"), COLORS["black"])
+    body = leather(color)
+    edge = Mat("strap_edge", Base_Color=tuple(c * .8 for c in color), Roughness=.28).m
+    stitch = st.get("stitching")
+    thread = None
+    if stitch and stitch.lower() not in ("none", "no"):
+        c = (.2, .2, .2) if any(w in stitch.lower() for w in ("white", "grey", "gray")) else pick(COLORS, stitch, (.2,) * 3)
+        thread = Mat("thread", Base_Color=c, Roughness=.7).m
+    lug_w = spec["lug_width_mm"]
+    path, s = strap_path(scale["strap_y"], scale["strap_z"], wrist, 1.65)
+    tan = np.gradient(path, axis=0)
+    tan /= np.linalg.norm(tan, axis=1)[:, None]
+    nor = np.c_[-tan[:, 1], tan[:, 0]]
+    nor *= np.sign(nor[0, 1])
+    width = lug_w - .3 - 2 * np.clip(s / 45, 0, 1)
+    thick = np.interp(s, [0, .35, .8, 1.5, 10, 32], [1.7, 2.7, 3.3, 3.7, 3.7, 3.0])  # rounded end, padded at the lugs
+
+    # cross-section: rounded rectangle, domed on top where padded
+    corner = .75
+    arc = np.radians(np.linspace(0, 90, 6))
+    def section(w, t):
+        hw, ht, c = w / 2, t / 2, min(corner, t / 2 - .05)
+        pts = []
+        for sx, sy, a0 in ((1, 1, 0), (-1, 1, 90), (-1, -1, 180), (1, -1, 270)):
+            for a in arc + math.radians(a0):
+                pts.append((sx * (hw - c) + c * math.cos(a), sy * (ht - c) + c * math.sin(a)))
+            if a0 in (0, 180):  # subdivide the flat faces for doming and wrinkles
+                for f in np.linspace(0, 1, 14)[1:-1]:
+                    pts.append((sx * (hw - c) * (1 - 2 * f), sy * ht))
+        p = np.array(pts)
+        dome = .45 * (1 - (p[:, 0] / hw) ** 2)
+        p[:, 1] += np.where(p[:, 1] > 0, dome, 0)
+        return p
+
+    def top(i, x):
+        """Height of the strap's upper surface above the centre line."""
+        return thick[i] / 2 + .45 * (1 - (x / (width[i] / 2)) ** 2)
+
+    for side in (1, -1):
+        verts, faces, mi = [], [], []
+        for i in range(len(path)):
+            for x, h in section(width[i], thick[i]):
+                y, z = path[i] + nor[i] * h
+                verts.append((x, side * y, z))
+        m = len(section(width[0], thick[0]))
+        for i in range(len(path) - 1):
+            for k in range(m):
+                k2 = (k + 1) % m
+                faces.append((i * m + k, i * m + k2, (i + 1) * m + k2, (i + 1) * m + k))
+                xm = (verts[i * m + k][0] + verts[i * m + k2][0]) / 2
+                mi.append(int(abs(xm) > width[i] / 2 - .22))
+        faces += [tuple(range(m)), tuple(range((len(path) - 1) * m, len(path) * m))]
+        mi += [1, 1]
+        add_mesh(f"strap{side}", verts, faces, [body, edge], mat_index=mi)
+        if thread:
+            build_stitches(side, path, nor, s, width, top, thread)
+
+
+def build_stitches(side, path, nor, s, width, top, mat):
+    """Capsule-shaped threads 2 mm in from each edge."""
+    verts, faces, seg, rings = [], [], 8, 9
+    ys = lambda d: np.array([np.interp(d, s, path[:, 0]), np.interp(d, s, path[:, 1])])
+    for d0 in np.arange(4.6, s[-1] - 3, 2.4):
+        for sx in (1, -1):
+            base = len(verts)
+            for u in np.linspace(-1, 1, rings):
+                d = d0 + .82 * u
+                i = min(int(np.searchsorted(s, d)), len(s) - 1)
+                x = sx * (width[i] / 2 - 2)
+                r = .27 * math.sqrt(max(1 - u ** 4, .02))
+                c = ys(d) + nor[i] * (top(i, x) + .03 - .22 * u ** 4)
+                for a in np.linspace(0, 2 * np.pi, seg, endpoint=False):
+                    p = c + nor[i] * r * math.sin(a)
+                    verts.append((x + r * math.cos(a), side * p[0], p[1]))
+            for i in range(rings - 1):
+                for k in range(seg):
+                    k2 = (k + 1) % seg
+                    faces.append((base + i * seg + k, base + i * seg + k2, base + (i + 1) * seg + k2, base + (i + 1) * seg + k))
+            faces += [tuple(range(base, base + seg)), tuple(range(base + (rings - 1) * seg, base + rings * seg))]
+    add_mesh(f"stitches{side}", verts, faces, mat)
+
+
+# ---------- watch ----------
+
+def default_wrist(flat_width=56.0):
+    return {"half_width": flat_width / 2 - 1.5, "half_depth": 22.5 * flat_width / 56, "exponent": 3.2, "sink": .7}
+
+
+def build_watch(spec, watch_dir, wrist=None):
+    """Add the watch to the current scene. Returns the scale factors used."""
+    watch_dir = Path(watch_dir)
+    if spec.get("case_shape", "round") != "round":
+        raise ValueError("only round watches are supported in this prototype")
+    R, H = spec["case_diameter_mm"] / 40.3, spec["thickness_mm"] / 11.6  # the profiles' own overall size
+    half_l2l, lw = spec["lug_to_lug_mm"] / 2, spec["lug_width_mm"]
+    lug_y = lambda y: 14 * R + (y - 14) * (half_l2l - 14 * R) / 10
+    scale = {"R": R, "H": H, "bar_y": lug_y(21.5), "bar_z": 3.9 * H,
+             "strap_y": max(20.4 * R, lug_y(21.5) - 2.2), "strap_z": 4.7 * H}
+    P = lambda pts: [(r * R, z * H) for r, z in pts]
+
+    steel = metal("steel", pick(METALS, spec.get("case_color"), (.66, .66, .67)))
+    lathe("case", P(CASE), steel)
+    inner = lw / 2 + .05
+    outer = max(min(inner + 2.9 * R, .72 * 20.1 * R), inner + 1.6)
+    for sx in (1, -1):
+        for sy in (1, -1):
+            lug([(lug_y(y), z * H) for y, z in LUG], sx, sy, inner, outer, half_l2l, steel, .75 * min(R, 1))
+    for sy in (1, -1):
+        lathe("bar", [(0, -inner - .5), (.75, -inner - .5), (.75, inner + .5), (0, inner + .5)], steel, 24, axis="x",
+              centre=(0, sy * scale["bar_y"], scale["bar_z"]))
+
+    cs = -1 if spec.get("crown_side") == "left" else 1
+    grip = lambda r, h: .045 if r > 3.2 * R and abs(h) < 22.2 * R else 0
+    lathe("crown", [(r, cs * h * R) for r, h in CROWN], steel, 288, 40, "x", (0, 0, 5 * H), flute=grip)
+    lathe("stem", [(0, cs * 19 * R), (1.25, cs * 19 * R), (1.25, cs * 21.4 * R), (0, cs * 21.4 * R)], steel, 32, axis="x",
+          centre=(0, 0, 5 * H))
+
+    # dial with planar UVs
+    rd, zd = 17.45 * R, 7.62 * H
+    png = watch_dir / "dial.png"
+    mat = dial_material(png) if png.exists() else Mat("dial", Base_Color=pick(COLORS, spec.get("dial_color"), (.6,) * 3),
+                                                      Roughness=.3, Coat_Weight=1.0, Coat_Roughness=.02).m
+    dial = lathe("dial", [(0, zd), (rd, zd)], mat, 192, None)
+    uv = dial.data.uv_layers.new()
+    for loop in dial.data.loops:
+        x, y, _ = dial.data.vertices[loop.vertex_index].co
+        uv.data[loop.index].uv = (.5 + x / rd / 2, .5 + y / rd / 2)
+
+    hf = watch_dir / "hands.json"
+    hands = json.loads(hf.read_text()) if hf.exists() else {}
+    if hands.get("main"):
+        blued = "blu" in (spec.get("hands_color") or "").lower()
+        hm = Mat("hands", Base_Color=(.012, .045, .26) if blued else (.6, .6, .61), Metallic=1.0, Roughness=.10,
+                 Coat_Weight=.3, Coat_Roughness=.03).m
+        plate("hands", hands["main"], 8.15 * H, 8.35 * H, hm)
+        lathe("hub", [(0, 8.6 * H), (.62, 8.6 * H), (.72, 8.54 * H), (.72, 8.3 * H)], hm, 64)
+        lathe("pinion", [(0, 8.74 * H), (.24, 8.74 * H), (.3, 8.69 * H), (.3, 8.5 * H)], steel, 48)
+        if hands.get("sub"):
+            plate("subhand", hands["sub"], 7.70 * H, 7.84 * H, hm, .03)
+        for x, y in hands.get("sub_centres", []):
+            lathe("subpin", [(0, 7.96 * H), (.17, 7.96 * H), (.21, 7.93 * H), (.21, 7.8 * H)], steel, 32, centre=(x, y, 0))
+
+    # crystal: thin, dual-curved shell
+    def dome(rmax, z0, z1, n=24):
+        r = np.linspace(0, rmax, n)
+        return [(x, z0 + (z1 - z0) * (x / rmax) ** 2) for x in r]
+    prof = dome(16.9, 11.6, 10.96) + [(17.2, 10.86), (17.38, 10.66), (17.45, 10.4), (17.45, 9.4), (16.75, 9.4)]
+    prof += dome(16.6, 10.7, 10.08)[::-1]
+    glass = Mat("glass", Base_Color=(1.0, 1.0, 1.0), Roughness=0.0, IOR=1.5, Transmission_Weight=1.0,
+                Specular_IOR_Level=.3 if "reflecti" in (spec.get("crystal") or "").lower() else .5).m
+    lathe("crystal", P(prof), glass).visible_shadow = False
+
+    build_strap(spec, scale, wrist or default_wrist())
+    return scale
+
+
+# ---------- scene ----------
+
+def reset_scene(samples=64, threads=0):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    sc = bpy.context.scene
+    sc.unit_settings.system, sc.unit_settings.scale_length = "METRIC", .001
+    sc.render.engine = "CYCLES"
+    c = sc.cycles
+    c.device, c.samples, c.use_adaptive_sampling, c.adaptive_threshold = "CPU", samples, True, .02
+    c.use_denoising, c.denoiser = True, "OPENIMAGEDENOISE"
+    c.caustics_reflective = c.caustics_refractive = False
+    c.blur_glossy, c.max_bounces, c.glossy_bounces, c.transmission_bounces = .5, 10, 6, 10
+    if threads:
+        sc.render.threads_mode, sc.render.threads = "FIXED", threads
+    sc.view_settings.view_transform = "Standard"
+    sc.world = bpy.data.worlds.new("world")
+    return sc
+
+
+def area_light(loc, target, size, watts, color=(1, 1, 1)):
+    d = bpy.data.lights.new("softbox", "AREA")
+    d.shape, d.size, d.size_y, d.energy, d.color = "RECTANGLE", *size, watts, color
+    ob = bpy.data.objects.new("softbox", d)
+    ob.location = loc
+    ob.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def studio(spec, watch_dir, png, size=1200, samples=96):
+    """Render a three-quarter product shot. Returns (build seconds, render seconds)."""
+    t = time.time()
+    sc = reset_scene(samples)
+    build_watch(spec, watch_dir)
+    world = sc.world
+    nt = world.node_tree
+    nt.nodes.clear()
+    out, bg = nt.nodes.new("ShaderNodeOutputWorld"), nt.nodes.new("ShaderNodeBackground")
+    ramp, sep, tc = nt.nodes.new("ShaderNodeValToRGB"), nt.nodes.new("ShaderNodeSeparateXYZ"), nt.nodes.new("ShaderNodeTexCoord")
+    nt.links.new(tc.outputs["Generated"], sep.inputs[0])
+    remap = nt.nodes.new("ShaderNodeMapRange")
+    remap.inputs[1].default_value = -1
+    nt.links.new(sep.outputs["Z"], remap.inputs[0])
+    nt.links.new(remap.outputs[0], ramp.inputs[0])
+    nt.links.new(ramp.outputs[0], bg.inputs[0])
+    nt.links.new(bg.outputs[0], out.inputs[0])
+    e = ramp.color_ramp.elements
+    e[0].position, e[0].color = .2, (.10, .10, .11, 1)
+    e[1].position, e[1].color = 1.0, (.08, .083, .09, 1)  # dim zenith keeps the crystal clear
+    for pos, v in ((.5, .30), (.62, .85), (.76, .45)):
+        e.new(pos).color = (v, v, v * 1.02, 1)
+    # the camera sees a plain light backdrop; reflections see the gradient
+    lp, mix = nt.nodes.new("ShaderNodeLightPath"), nt.nodes.new("ShaderNodeMixShader")
+    back = nt.nodes.new("ShaderNodeBackground")
+    back.inputs[0].default_value = (.68, .69, .70, 1)
+    nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs[0])
+    nt.links.new(bg.outputs[0], mix.inputs[1])
+    nt.links.new(back.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs[0])
+
+    # intensities are for a scene measured in mm: watts scale with distance squared
+    area_light((-215, -40, 150), (0, 0, 5), (120, 170), 1000000)
+    area_light((190, 60, 120), (0, 0, 5), (40, 200), 380000)
+    area_light((40, 240, 90), (0, 0, 5), (240, 40), 260000)
+
+    cam = bpy.data.cameras.new("cam")
+    cam.lens, cam.sensor_width, cam.clip_end = 100, 36, 5000
+    ob = bpy.data.objects.new("cam", cam)
+    ob.location = (46, -100, 190)
+    target = Vector((1.5, -2.5, 0))
+    ob.rotation_euler = (target - ob.location).to_track_quat("-Z", "Y").to_euler()
+    ob.rotation_euler.rotate_axis("Z", math.radians(-14))
+    sc.collection.objects.link(ob)
+    sc.camera = ob
+    cam.dof.use_dof, cam.dof.focus_distance, cam.dof.aperture_fstop = True, (target - ob.location).length - 8, 16
+
+    sc.render.resolution_x = sc.render.resolution_y = size
+    Path(png).parent.mkdir(parents=True, exist_ok=True)
+    sc.render.filepath = str(Path(png).resolve())
+    built = time.time() - t
+    t = time.time()
+    bpy.ops.render.render(write_still=True)
+    return built, time.time() - t
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("watch_dir")
+    ap.add_argument("--out")
+    ap.add_argument("--size", type=int, default=1200)
+    ap.add_argument("--samples", type=int, default=96)
+    a = ap.parse_args()
+    d = Path(a.watch_dir)
+    spec = json.loads((d / "spec.json").read_text())
+    png = a.out or f"out/studio_{d.name.lower()}.png"
+    b, r = studio(spec, d, png, a.size, a.samples)
+    print(f"{png}: build {b:.1f}s, render {r:.1f}s ({a.size}x{a.size}, {a.samples} samples)")
