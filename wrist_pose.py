@@ -9,11 +9,10 @@ positive when the thumb side comes into view.
 
   position and scale   outline of the arm + wrist measurements, exact perspective tangents to the wrist section
   direction            forearm axis in the image + a fixed slope away from the camera
-  roll                 Claude vision, or MediaPipe hand landmarks when that is unavailable
+  roll                 average of Claude's disc comparisons (disc_roll.py), else MediaPipe hand landmarks; plus a manual tilt
 """
 import argparse
 import atexit
-import base64
 import os
 import time
 import urllib.request
@@ -25,6 +24,7 @@ import numpy as np
 from PIL import Image, ImageOps
 from scipy.optimize import least_squares
 
+import disc_roll
 import gateway
 
 WORK = 1000          # long side used for analysis
@@ -213,33 +213,6 @@ def roll_from_votes(votes, axis, view):
     return float(np.clip(np.median(rolls), -15, 75)), float(np.std(rolls)), len(rolls)
 
 
-ROLL_PROMPT = """This photo shows a person's own LEFT forearm and hand; the arm was rotated so that the forearm runs \
-horizontally with the hand on the right. I must place a wristwatch on the back (dorsal side) of the wrist and need the \
-orientation of the flat dorsal surface just above the wrist joint.
-
-roll_deg is the rotation about the forearm's long axis. 0 = the flat back of the wrist faces the camera squarely. \
-Positive = the back of the wrist is turned toward the TOP of the image, so the thumb side comes into view; 90 = we look \
-exactly at the thumb-side edge; above 90 = the palm side shows. Negative = turned toward the bottom.
-
-Judge from anatomy: the ulnar bump on the little-finger side (well inside the outline when roll is near 0, on the top \
-outline when roll is large), tendons, knuckles, thumb base and shading."""
-
-
-def roll_from_claude(small, angle):
-    h, w = small.shape[:2]
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), -angle, 1)
-    c = cv2.warpAffine(small, M, (w, h), borderMode=cv2.BORDER_CONSTANT, borderValue=(170, 165, 155))
-    jpg = cv2.imencode(".jpg", c[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
-    schema = {"type": "object", "additionalProperties": False, "required": ["evidence", "roll_deg"],
-              "properties": {"evidence": {"type": "string"}, "roll_deg": {"type": "number"}}}
-    r = gateway.claude([{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                                     "data": base64.b64encode(jpg).decode()}},
-                        {"type": "text", "text": ROLL_PROMPT}], schema=schema, max_tokens=3000, timeout=20)
-    if r["roll_deg"] > 85:
-        raise PoseError("The back of the wrist isn't visible in this photo.")
-    return float(np.clip(r["roll_deg"], -30, 80))
-
-
 # ---------- pose ----------
 
 def section_curve(a, b, n=EXPONENT, m=720):
@@ -276,8 +249,12 @@ def solve(axis, Z, station, half_px, d, f, c, a, b):
     return r.x[1] * ray(station + r.x[0] * nrm)
 
 
-def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None, hole=None):
-    """Pose for one photo. rgb and f at the same (any) resolution; image points in the result use that resolution."""
+def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None, hole=None, tilt=0.0):
+    """Pose for one photo. rgb and f at the same (any) resolution; image points in the result use that resolution.
+
+    tilt (deg) is the visitor's correction, added to the roll. Claude's estimate varies between calls, so to adjust a
+    pose pass back its "base_roll" as roll together with the new tilt.
+    """
     t0 = time.time()
     h, w = rgb.shape[:2]
     k = WORK / max(h, w)
@@ -303,19 +280,29 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None
     info = {}
     hand_roll, spread, n = roll_from_votes(votes, axis, view)
     info["hand_roll"], info["hand_spread"], info["hand_votes"] = hand_roll, spread, n
+
+    def place(r):
+        v, u = frame(axis, view)
+        Z = np.cos(np.radians(r)) * v + np.sin(np.radians(r)) * u
+        C = solve(axis, Z, station, half_px, d, fs, c, a, b)
+        return np.c_[axis, np.cross(Z, axis), Z], C + Z * (b - SINK)
+
+    def disc_pose(r):
+        R, t = place(r)
+        return {"R": R, "t": t, "f_px": f, "station": station / k, "px_per_mm": f / -t[2]}
+
     how = "given"
     if roll is None:
         roll, how = hand_roll, "hand landmarks"
         if vision:
             try:
-                roll, how = roll_from_claude(small, np.degrees(np.arctan2(-d[1], d[0]))), "claude"
-            except (gateway.GatewayError, OSError, KeyError) as e:
+                roll, info["disc_picks"] = disc_roll.estimate_roll(rgb, disc_pose)
+                how = "claude discs"
+            except (gateway.GatewayError, OSError) as e:
                 info["vision_error"] = str(e)[:160]
-    v, u = frame(axis, view)
-    Z = np.cos(np.radians(roll)) * v + np.sin(np.radians(roll)) * u
-    C = solve(axis, Z, station, half_px, d, fs, c, a, b)
-    R = np.c_[axis, np.cross(Z, axis), Z]
-    origin = C + Z * (b - SINK)
+    info["base_roll"], info["tilt"] = roll, tilt
+    roll = float(np.clip(roll + tilt, -85, 85))
+    R, origin = place(roll)
     return {"R": R, "t": origin, "f_px": f, "size": (w, h), "roll": roll, "roll_source": how, "scale_source": source,
             "px_per_mm": f / -origin[2], "station": station / k, "mask": mask, "half_px": half_px / k, **info,
             "wrist": {"half_width": a, "half_depth": b, "exponent": EXPONENT, "sink": SINK,

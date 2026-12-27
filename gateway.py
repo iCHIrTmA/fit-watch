@@ -26,9 +26,10 @@ def connections():
 
 
 def base_url(service):
-    for c in connections():
-        if c["provider"] in PROVIDERS[service]:
-            return c["gateway_base_url"]
+    for provider in PROVIDERS[service]:  # in order of preference
+        for c in connections():
+            if c["provider"] == provider:
+                return c["gateway_base_url"]
     raise GatewayError(f"no {service} connector is available to this Sprite")
 
 

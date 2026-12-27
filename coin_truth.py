@@ -85,15 +85,31 @@ def find_coin(rgb, f, c):
 
 
 def remove_coin(rgb, coin):
-    """Paint the coin, its rim and its shadow out, so a pose estimator cannot use it."""
-    size = np.ptp(coin["face"], axis=0).max()
-    m = np.zeros(rgb.shape[:2], np.uint8)
-    cv2.fillPoly(m, [coin["face"].astype(int)], 255)
-    down = int(size * .22)  # rim and shadow fall below the face
-    m = cv2.dilate(m, np.ones((2 * down + 1, 1), np.uint8), anchor=(0, 2 * down))
-    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(size * .14),) * 2))
+    """Cover the coin, its rim and its shadow with skin cloned from further up the arm.
+
+    The patch is a circle for every photo, so its shape says nothing about the coin's tilt.
+    """
+    from wrist_pose import arm_mask
     k = 750 / rgb.shape[1]
     small = cv2.resize(rgb, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-    sm = cv2.resize(m, small.shape[1::-1], interpolation=cv2.INTER_NEAREST)
-    fill = cv2.resize(cv2.inpaint(small, sm, 9, cv2.INPAINT_TELEA), rgb.shape[1::-1], interpolation=cv2.INTER_CUBIC)
-    return np.where(m[..., None] > 0, fill, rgb)
+    size = np.ptp(coin["face"], axis=0).max() * k
+    cx, cy = coin["face"].mean(0) * k
+    cy += .08 * size  # rim and shadow fall below the face
+    # follow the arm's upper outline, on both sides of the coin
+    top = np.argmax(arm_mask(small) > 0, axis=0)
+    x = np.r_[np.arange(int(max(5, cx - 1.7 * size)), int(cx - .75 * size)), np.arange(int(cx + .75 * size), int(cx + size))]
+    slope = np.polyfit(x, top[x], 1)[0]
+    step = 1.35 * size / np.hypot(1, slope)
+    src = cv2.warpAffine(small, np.float32([[1, 0, step], [0, 1, step * slope]]), small.shape[1::-1],
+                         borderMode=cv2.BORDER_REFLECT)
+    m = np.zeros(small.shape[:2], np.uint8)
+    cv2.circle(m, (round(cx), round(cy)), round(.66 * size), 255, -1)
+    # match brightness: spread the difference just outside the patch over the patch (cv2.seamlessClone fails here)
+    ring = ((cv2.dilate(m, np.ones((25, 25), np.uint8)) > 0) & (m == 0)).astype(np.float32)
+    diff = small.astype(np.float32) - src
+    ring[np.abs(diff).max(-1) > 45] = 0  # outline mismatch, not lighting
+    blur = lambda z: cv2.GaussianBlur(z, (0, 0), .25 * size)
+    fill = np.clip(src + blur(diff * ring[..., None]) / (blur(ring)[..., None] + 1e-6), 0, 255)
+    a = cv2.resize(cv2.GaussianBlur(m, (0, 0), 3), rgb.shape[1::-1])[..., None] / 255.
+    fill = cv2.resize(fill, rgb.shape[1::-1], interpolation=cv2.INTER_CUBIC)
+    return np.clip(fill * a + rgb * (1 - a), 0, 255).astype(np.uint8)

@@ -227,6 +227,15 @@ Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per p
   recorded. Lamp radius 8 deg, at least 35 deg above the dial.
 - Coin truth: the coin's face is nearly colourless and its rim reflects skin, so a strict chroma threshold isolates it.
 
+### Roll by disc comparison (Dec 27)
+
+- Asking Claude for the angle directly is erratic (-30 to 65 deg on one photo). Default is now `disc_roll.py`: a disc drawn
+  at 7 rolls, Sonnet picks the one lying flat, average of 6 shuffled comparisons. Still a starting guess only: over 24 picks
+  the coin photos (true 10 / 46 / 61) average 31 / 44 / 53, and a six-pick average moves by about 6 deg between runs.
+- So the visitor needs a tilt slider: call `estimate` once, keep `base_roll`, then pass `roll=base_roll, tilt=<slider>`;
+  `disc_roll.preview` draws the quick picture. Re-estimating on every slider move would change the angle at random.
+- `cv2.seamlessClone` silently does almost nothing in this OpenCV build; `coin_truth.py` blends by hand.
+
 ## 8. Lighting, render, composite
 
 - **Lighting**: build an equirect HDR from the photo: Blender maps u = 0.5 − atan2(y, x)/2π (measured),
