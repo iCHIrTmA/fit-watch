@@ -57,12 +57,13 @@ This is a **prototype for the Fly.io Hack-mas hackathon**, not a product.
 Keys never enter the Sprite. Call:
 
 ```
-https://api.sprites.dev/v1/gateway/<provider>/<connection_id>/<path>
+http://sprite.internal/v1/gateway/<provider>/<connection_id>/<path>
 ```
 
 No Authorization header; the gateway identifies the Sprite. List what this Sprite can
-use: `GET https://api.sprites.dev/v1/gateway/list` (gives provider names + `conn_…` ids).
-Read connection ids from that list at startup — don't hard-code them.
+use: `GET http://sprite.internal/v1/gateway/list` (`connections[]` with `provider`, `id`, `gateway_base_url`).
+Read `gateway_base_url` from that list at startup — don't hard-code ids. Anthropic's provider name
+is `claude`. (`https://api.sprites.dev/v1/gateway` returns 404 from inside the Sprite.)
 
 - **Anthropic** → `/v1/messages` (header `anthropic-version: 2023-06-01`).
   Models: `claude-sonnet-5-5` for spec extraction + vision (picking/validating the
@@ -155,9 +156,10 @@ Scale these: radii by diameter/40.2, heights by thickness/12.1, lug length by L2
   lug width): `(14,2.9) (14,7.95) (16.5,7.9) (18.5,7.55) (20.5,6.85) (22.3,5.85) (23.5,4.85)
   (24,3.95) (23.92,3.05) (23.45,2.45) (22,2.22) (20,2.36) (18,2.6)`. Bevel 0.75 mm, 6 segments,
   angle-limited; edge-split 32°. Spring bar at y = ±21.5, z ≈ 3.9.
-- **Crown**: fluted onion crown at z = 5.0 on +X: lathe along X of
-  `(0,21.2) (2.55,21.2) (2.9,21.45) (3.02,21.9) (3.02,23.2) (2.95,23.7) (2.72,24.3) (2.25,24.8)
-  (1.4,25.12) (0,25.22)`, radius × (1 + 0.045·cos 24θ) on the cylindrical part; stem r 1.25.
+- **Crown**: fluted onion crown at z = 5.0 on +X (tip at 23.1 mm, measured from the official photo;
+  the earlier 25.2 was too long): lathe along X of
+  `(0,19.95) (2.85,19.95) (3.25,20.15) (3.38,20.5) (3.38,21.55) (3.3,21.95) (3.05,22.4) (2.52,22.77)
+  (1.57,23.0) (0,23.08)`, radius × (1 + 0.045·cos 24θ) on the cylindrical part; stem r 1.25.
 - **Steel**: base (0.66, 0.66, 0.67), metallic 1, roughness from noise mapped 0.055–0.11
   (avoids CG-perfect highlights).
 - **Strap**: mesh swept along a path from the spring bar, Bézier into an offset curve of the
@@ -171,6 +173,18 @@ Scale these: radii by diameter/40.2, heights by thickness/12.1, lug length by L2
   178 mm wrist), half-depth ≈ 22.5 mm, exponent 3.2, centre z = −depth + 0.7 (watch presses
   0.7 mm into skin). `is_shadow_catcher = True`; base colour = skin colour sampled from the
   photo (sRGB → linear, × 0.85) so polished steel reflects the right skin tone.
+
+### Day 1 lessons (Dec 26)
+
+- The profiles above really measure 40.3 mm across and 11.6 mm tall, so `watch_model.py` scales
+  radii by diameter/40.3 and heights by thickness/11.6 (not 40.2 and 12.1).
+- Lugs flare toward the case: about 0.18 mm of extra width per mm. Straight lugs don't match the photo.
+- Import `bpy` before `bmesh`/`mathutils`.
+- Dial: a soft cast shadow pulls the Hough circle off centre; refine on sharp edges only. Correct
+  hand outlines for parallax and take them from luma at sub-pixel level (colour masks are jagged).
+- Only blued hands on non-blue dials are extracted; other hands stay printed in the dial texture.
+- Timings: new lookup 4–14 s, cached 0 s; studio render 1200², 96 samples = 28.9 s;
+  700², 48 samples = 6.6 s.
 
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
