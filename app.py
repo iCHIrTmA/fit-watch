@@ -5,6 +5,7 @@ Runs as one process (uvicorn, port 8080). Job records are in SQLite; photos and 
 """
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
@@ -100,16 +101,21 @@ def purge():
 
 
 def visitor(request):
-    """A salted hash of the caller's address; the address itself is never stored."""
-    h = request.headers
-    ip = h.get("fly-client-ip") or h.get("x-forwarded-for", "").split(",")[-1].strip() or request.client.host
-    if not seen_headers:
-        seen_headers.append(1)
-        print("proxy headers:", sorted(k for k in h if "ip" in k or "forward" in k or k.startswith("fly")), "chain length", len(h.get("x-forwarded-for", "").split(",")), flush=True)
+    """A salted hash of the caller's address; the address itself is never stored.
+
+    Fly's proxy sets fly-client-ip itself and overwrites whatever a visitor sends (checked Dec 28).
+    IPv6 users can change address within their /64, so the block counts as one visitor.
+    """
+    ip = request.headers.get("fly-client-ip") or request.client.host
+    try:
+        a = ipaddress.ip_address(ip)
+        a = getattr(a, "ipv4_mapped", None) or a
+        ip = str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else str(a)
+    except ValueError:
+        pass
     return hashlib.sha256(SALT + ip.encode()).hexdigest()[:20]
 
 
-seen_headers = []
 SALT = secrets.token_bytes(16)  # new at every start
 
 
