@@ -29,7 +29,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 import agent
-import dial_texture
 import disc_roll
 import fit
 import gateway
@@ -153,23 +152,24 @@ def find_watch(jid, text, own_photos, folder):
         if own_photos:
             mine = folder / "watch_photo"
             mine.mkdir(exist_ok=True)
-            shutil.copy(d / "spec.json", mine)
+            got = []
             for p in own_photos:
                 try:
-                    Image.open(p).convert("RGB").save(mine / "product.jpg", quality=95)
-                    dial_texture.build(mine / "product.jpg", mine, spec)
-                    d = mine
-                    notes.append("The dial comes from your own photo.")
-                    break
+                    got.append((p.name, Image.open(p).convert("RGB")))
                 except Exception as e:
                     print(f"own dial photo unusable: {type(e).__name__}")
+            own = json.loads(json.dumps(spec))
+            if watch_lookup.build_look(got, mine, own):
+                (mine / "spec.json").write_text(json.dumps(own, ensure_ascii=False))
+                spec, d = own, mine
+                notes.append("The dial comes from your own photo.")
             else:
                 notes.append("Your watch photo wasn't straight enough to use, so the dial comes from the product photo.")
         if not (d / "dial.png").exists():
-            notes.append("No usable straight-on photo of the dial was found, so the dial is a plain colour without print.")
-        kind = (spec["strap"].get("type") or "").lower()
-        if any(w in kind for w in ("bracelet", "steel", "metal", "mesh", "titanium")):
-            notes.append("Metal bracelets can't be drawn yet; a leather strap in a similar colour stands in.")
+            raise LookupError("I found the watch but no clear, straight-on photo of its dial. "
+                              "Please add one under watch photos and send the order again.")
+        if any(w in (spec["strap"].get("type") or "").lower() for w in ("bracelet", "metal", "mesh", "jubilee")):
+            notes.append("The bracelet is drawn with plain three-piece links, whatever the real one looks like.")
         update(jid, spec=spec, watch_dir=str(d), notes=notes)
         return spec
     finally:

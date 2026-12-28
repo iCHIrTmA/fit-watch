@@ -33,6 +33,8 @@ COLORS = {"black": (.0075, .0075, .008), "brown": (.06, .022, .009), "tan": (.25
           "green": (.012, .035, .016), "red": (.16, .01, .01), "beige": (.4, .3, .2), "cream": (.5, .44, .33),
           "burgundy": (.06, .006, .01), "steel": (.16, .16, .165), "silver": (.16, .16, .165), "orange": (.4, .1, .01)}
 
+BRACELETS = ("bracelet", "steel", "metal", "mesh", "titanium", "oyster", "jubilee")
+
 
 def pick(table, name, default):
     name = (name or "").lower()
@@ -186,6 +188,30 @@ def leather(color):
     return m.m
 
 
+def brushed(name, color):
+    m = Mat(name, Base_Color=color, Metallic=1.0)
+    m.link(m.ramp(m.noise(.5), .24, .34), m.b.inputs["Roughness"])
+    return m.m
+
+
+def bezel_material(png, kind):
+    """Glossy ceramic with light print, or metal with engraved print."""
+    m = Mat("bezel", Roughness=.25, Coat_Weight=1.0, Coat_Roughness=.03) if kind == "printed_dark" else Mat("bezel", Roughness=.22, Metallic=.9)
+    im = m.node("TexImage")
+    im.image = bpy.data.images.load(str(Path(png).resolve()))
+    im.interpolation = "Cubic"
+    m.link(im.outputs[0], m.b.inputs["Base Color"])
+    return m.m
+
+
+def planar_uv(ob, radius):
+    """Project a picture straight down onto the part; its inscribed circle has this radius."""
+    uv = ob.data.uv_layers.new()
+    for loop in ob.data.loops:
+        x, y, _ = ob.data.vertices[loop.vertex_index].co
+        uv.data[loop.index].uv = (.5 + x / radius / 2, .5 + y / radius / 2)
+
+
 def dial_material(png):
     m = Mat("dial", Roughness=.3, Coat_Weight=1.0, Coat_Roughness=.02)
     im = m.node("TexImage")
@@ -282,6 +308,70 @@ def build_strap(spec, scale, wrist):
             build_stitches(side, path, nor, s, width, top, thread)
 
 
+def build_bracelet(spec, scale, wrist, metal_color):
+    """Three-piece metal links: brushed outer links, polished centre links set half a step further on."""
+    satin = brushed("satin", tuple(.62 * c for c in metal_color))  # brushing scatters light; full colour looks like plastic
+    steel = metal("links", tuple(.8 * c for c in metal_color))
+    path, s = strap_path(scale["strap_y"], scale["strap_z"], wrist, wrist.get("strap_gap", 1.65))
+    tan = np.gradient(path, axis=0)
+    tan /= np.linalg.norm(tan, axis=1)[:, None]
+    nor = np.c_[-tan[:, 1], tan[:, 0]]
+    nor *= np.sign(nor[0, 1])
+    lug_w, pitch, seam, half_t = spec["lug_width_mm"], 5.6, .16, 1.55
+    at = lambda d: (np.array([np.interp(d, s, path[:, a]) for a in (0, 1)]), np.array([np.interp(d, s, nor[:, a]) for a in (0, 1)]))
+    verts, faces, mats = [], [], []
+
+    def link(side, x0, x1, d0, d1, polished):
+        """A box bent along the path with rounded edges all round."""
+        ring_u, ring_h = [], []
+        c = .42
+        w = (x1 - x0) / 2
+        for sx, sh, a0 in ((1, 1, 0), (-1, 1, 90), (-1, -1, 180), (1, -1, 270)):
+            for a in np.radians(a0 + np.array([0, 30, 60, 90])):
+                ring_u.append(sx * (w - c) + c * np.cos(a))
+                ring_h.append(sh * (half_t - c) + c * np.sin(a))
+        ring_u, ring_h = np.array(ring_u), np.array(ring_h)
+        ends = [(0, .30), (.12, .12), (.30, .03), (.5, 0)]
+        L = d1 - d0
+        stations = [(d0 + e, q) for e, q in ends] + [(d0 + L * f, 0) for f in (.3, .5, .7)] + [(d1 - e, q) for e, q in ends[::-1]]
+        base, m = len(verts), len(ring_u)
+        for d, q in stations:
+            p, n = at(d)
+            for u, h in zip(ring_u * (1 - q / w), ring_h * (1 - q / half_t)):
+                y, z = p + n * h
+                verts.append(((x0 + x1) / 2 + u, side * y, z))
+        for i in range(len(stations) - 1):
+            for k in range(m):
+                k2 = (k + 1) % m
+                faces.append((base + i * m + k, base + i * m + k2, base + (i + 1) * m + k2, base + (i + 1) * m + k))
+        faces.append(tuple(range(base, base + m)))
+        faces.append(tuple(range(base + (len(stations) - 1) * m, base + len(stations) * m)))
+        mats.extend([int(polished)] * (len(faces) - len(mats)))
+
+    for side in (1, -1):
+        d = .2
+        while d + pitch < s[-1]:
+            w = lug_w - .35 - 4 * min(d / 75, 1)
+            inner = w * .21
+            link(side, -w / 2, -inner - seam / 2, d, d + pitch - seam, False)
+            link(side, inner + seam / 2, w / 2, d, d + pitch - seam, False)
+            a = max(d - pitch / 2, .2)
+            link(side, -inner + seam / 2, inner - seam / 2, a, d + pitch / 2 - seam, True)
+            d += pitch
+    add_mesh("bracelet", verts, faces, [satin, steel], sharp=40, mat_index=mats)
+
+    # solid end links fill the space between the lugs, from under the bezel to the first links
+    R, H = scale["R"], scale["H"]
+    y1, z1 = path[0]
+    hw = lug_w / 2 - .06
+    for side in (1, -1):
+        prof = [(16.5 * R, 2.9 * H), (16.5 * R, 7.3 * H), (18.6 * R, 7.2 * H), (max(y1 - .6, 19.3 * R), z1 + 1.75), (y1 + .5, z1 + 1.35), (y1 + .5, z1 - 1.4), (18.5 * R, 2.7 * H)]
+        n = len(prof)
+        v = [(x, side * y, z) for x in (-hw, hw) for y, z in prof]
+        f = [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1))] + [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+        add_mesh("endlink", v, f, satin, 32, bevel=.3)
+
+
 def build_stitches(side, path, nor, s, width, top, mat):
     """Capsule-shaped threads 2 mm in from each edge."""
     verts, faces, seg, rings = [], [], 8, 9
@@ -323,9 +413,19 @@ def build_watch(spec, watch_dir, wrist=None):
     scale = {"R": R, "H": H, "bar_y": lug_y(21.5), "bar_z": 3.9 * H,
              "strap_y": max(20.4 * R, lug_y(21.5) - 2.2), "strap_z": 4.7 * H}
     P = lambda pts: [(r * R, z * H) for r, z in pts]
+    # the profiles have a dial opening of 17.45 mm; a measured face moves it, and the bezel's inner slope with it
+    face = spec.get("face") or {}
+    opening = 19.45 * face["dial_ratio"] if face else 17.45
+    fit_r = lambda r: r * opening / 17.45 if r <= 17.45 else 19.45 - (19.45 - r) * (19.45 - opening) / 2 if r < 19.45 else r
+    O = lambda pts: P([(fit_r(r), z) for r, z in pts])
 
-    steel = metal("steel", pick(METALS, spec.get("case_color"), (.66, .66, .67)))
-    lathe("case", P(CASE), steel)
+    color = pick(METALS, spec.get("case_color"), (.66, .66, .67))
+    steel = metal("steel", color)
+    lathe("case", P(CASE[:16]) + O(CASE[16:]), steel)
+    png = watch_dir / "bezel.png"
+    if face.get("bezel", "plain") != "plain" and png.exists():
+        top = [(opening + .12, 9.8), (opening + .3, 9.86), ((opening + 19.2) / 2, 9.35), (18.95, 8.72), (19.2, 8.42), (19.25, 8.1)]
+        planar_uv(lathe("bezel", P(top), bezel_material(png, face["bezel"]), 192, 38), 19.45 * R)
     inner = lw / 2 + .05
     outer = max(min(inner + 2.9 * R, .72 * 20.1 * R), inner + 1.6)
     for sx in (1, -1):
@@ -336,21 +436,29 @@ def build_watch(spec, watch_dir, wrist=None):
               centre=(0, sy * scale["bar_y"], scale["bar_z"]))
 
     cs = -1 if spec.get("crown_side") == "left" else 1
-    grip = lambda r, h: .045 if r > 3.2 * R and abs(h) < 22.2 * R else 0
-    lathe("crown", [(r, cs * h * R) for r, h in CROWN], steel, 288, 40, "x", (0, 0, 5 * H), flute=grip)
+    if face.get("crown", "onion") == "onion":
+        grip = lambda r, h: .045 if r > 3.2 * R and abs(h) < 22.2 * R else 0
+        lathe("crown", [(r, cs * h * R) for r, h in CROWN], steel, 288, 40, "x", (0, 0, 5 * H), flute=grip)
+    else:
+        grip = lambda r, h: .035 if r > 2.9 else 0
+        lathe("crown", [(0, cs * 20.0 * R), (2.7, cs * 20.0 * R), (3.0, cs * 20.3 * R), (3.0, cs * 22.6 * R), (2.7, cs * 23.0 * R),
+                        (2.3, cs * 23.2 * R), (0, cs * 23.25 * R)], steel, 288, 40, "x", (0, 0, 4.6 * H), flute=grip)
     lathe("stem", [(0, cs * 19 * R), (1.25, cs * 19 * R), (1.25, cs * 21.4 * R), (0, cs * 21.4 * R)], steel, 32, axis="x",
           centre=(0, 0, 5 * H))
+    if face.get("pushers"):
+        knurl = lambda r, h: .05 if r > 1.95 and abs(h) < 22.3 * R else 0
+        for a in (30, -30):
+            for name, prof, fl in (("pusher", [(0, 20.7), (1.8, 20.7), (2.05, 20.95), (2.05, 22.1), (1.8, 22.4), (0, 22.45)], knurl),
+                                   ("pusher_stem", [(1.25, 18.5), (1.25, 21), (0, 21)], None), ("pusher_cap", [(1.3, 22.4), (1.3, 23.1), (1.1, 23.3), (0, 23.35)], None)):
+                lathe(name, [(r, cs * h * R) for r, h in prof], steel, 192, 40, "x", (0, 0, 4.6 * H), flute=fl).rotation_euler.z = math.radians(a)
 
     # dial with planar UVs
-    rd, zd = 17.45 * R, 7.62 * H
+    rd, zd = opening * R, 7.62 * H
     png = watch_dir / "dial.png"
     mat = dial_material(png) if png.exists() else Mat("dial", Base_Color=pick(COLORS, spec.get("dial_color"), (.6,) * 3),
                                                       Roughness=.3, Coat_Weight=1.0, Coat_Roughness=.02).m
     dial = lathe("dial", [(0, zd), (rd, zd)], mat, 192, None)
-    uv = dial.data.uv_layers.new()
-    for loop in dial.data.loops:
-        x, y, _ = dial.data.vertices[loop.vertex_index].co
-        uv.data[loop.index].uv = (.5 + x / rd / 2, .5 + y / rd / 2)
+    planar_uv(dial, rd)
 
     hf = watch_dir / "hands.json"
     hands = json.loads(hf.read_text()) if hf.exists() else {}
@@ -374,9 +482,14 @@ def build_watch(spec, watch_dir, wrist=None):
     prof += dome(16.6, 10.7, 10.08)[::-1]
     glass = Mat("glass", Base_Color=(1.0, 1.0, 1.0), Roughness=0.0, IOR=1.5, Transmission_Weight=1.0,
                 Specular_IOR_Level=.3 if "reflecti" in (spec.get("crystal") or "").lower() else .5).m
-    lathe("crystal", P(prof), glass).visible_shadow = False
+    lathe("crystal", P([(r * opening / 17.45, z) for r, z in prof]), glass).visible_shadow = False
 
-    build_strap(spec, scale, wrist or default_wrist())
+    kind = ((spec.get("strap") or {}).get("type") or "").lower()
+    if any(w in kind for w in BRACELETS):
+        c = (spec["strap"].get("color") or "").lower()
+        build_bracelet(spec, scale, wrist or default_wrist(), pick(METALS, c, color))
+    else:
+        build_strap(spec, scale, wrist or default_wrist())
     return scale
 
 

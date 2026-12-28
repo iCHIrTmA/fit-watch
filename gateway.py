@@ -60,6 +60,12 @@ def search(query, limit=8):
     return d.get("data", {}).get("web", [])
 
 
+def search_images(query, limit=10):
+    """2 credits per 10 results. Returns image URLs."""
+    d = _post("firecrawl", "/v2/search", {"query": query, "limit": limit, "sources": ["images"]}, 45)
+    return [i["imageUrl"] for i in d.get("data", {}).get("images", []) if i.get("imageUrl")]
+
+
 def scrape(url):
     """1 credit. Returns {'markdown': ..., 'metadata': ...}."""
     d = _post("firecrawl", "/v2/scrape",

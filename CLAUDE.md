@@ -122,8 +122,7 @@ fit-watch/
 ```
 
 Missing lug-to-lug → estimate ≈ 1.19 × diameter for a round dress case; flag it as
-estimated. Bracelets: render the matching-colour strap for now and say so in chat.
-Prototype scope: **round, three-hand (+ small seconds/subdial) watches on straps**.
+estimated. Prototype scope: **round watches on straps or bracelets** (chronographs included).
 
 ## 6. The watch model (lessons from the SPB495 prototype)
 
@@ -284,6 +283,16 @@ for every job and show them in a debug panel.
 - iPhone JPEGs open as format "MPO". Product pages show sibling colours, so the photo must match the spec's dial colour.
 - Visitors' pasted specs and links never overwrite the shared watch cache.
 - The app is the Sprite's `http` service (port 8080). Automation `purge-orders` deletes expired orders hourly.
+
+### Real watch designs (Dec 28)
+
+- If the scraped pages have no straight-on photo, Firecrawl image search (`sources: ["images"]`) finds one. Photos with
+  reflections on a dark bezel rank last (`bezel_glare`).
+- Claude's coordinates on a photo are 10-20 % off. The face is measured by finding the centre and all full circles by image
+  analysis; Claude only says which numbered circle is the bezel and which is the dial (`measure_face`).
+- `spec["face"]` = dial ratio, bezel kind, pushers, crown; without it the SPB495 proportions apply. Printed bezels use
+  `bezel.png`. Bracelets are always drawn as three-piece links. Hands stay printed in the dial unless blued.
+- No dial photo at all: the order stops and asks for one. New lookups and chat need Anthropic credit; cached watches don't.
 
 ## 10. Safeguards (public demo)
 

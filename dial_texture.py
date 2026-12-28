@@ -85,6 +85,135 @@ def refine_centre(gray, cx, cy, r):
     return best
 
 
+def _rings(g, x, y, rad):
+    """Edge strength at each radius, counting only edges present in most directions."""
+    ang = np.linspace(0, 2 * np.pi, 180, endpoint=False)
+    p = cv2.remap(g, (x + np.outer(rad, np.cos(ang))).astype(np.float32), (y + np.outer(rad, np.sin(ang))).astype(np.float32),
+                  cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    e = np.minimum(np.abs(p[2:] - p[:-2]), 40).reshape(len(rad) - 2, 36, 5).mean(2)
+    return np.r_[0, np.percentile(e, 35, axis=1), 0]
+
+
+def find_centre(gray, cx, cy, r):
+    """(cx, cy) of the watch face: where its many concentric circles line up. The first guess may be 40 % off."""
+    k = min(1, 150 / r)
+    g = cv2.GaussianBlur(cv2.resize(gray, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), (0, 0), 1.6).astype(np.float32)
+    at, r = (cx * k, cy * k), r * k
+    rad = np.arange(.45 * r, 1.45 * r, 1.0)
+    seeds, o = [], np.arange(-.48 * r, .481 * r, 5.0)
+    for a in o:
+        for b in o:
+            p = (at[0] + a, at[1] + b)
+            seeds.append((float((_rings(g, *p, rad) ** 2).sum()), p))
+    best = (-1, at)
+    for _, p in sorted(seeds, reverse=True)[:8]:
+        v, span = -1, 5.0
+        for step in (2.0, .7, .25):
+            q = np.arange(-span, span + .01, step)
+            v, p = max((float((_rings(g, p[0] + a, p[1] + b, rad) ** 2).sum()), (p[0] + a, p[1] + b)) for a in q for b in q)
+            span = 1.5 * step
+        best = max(best, (v, p))
+    return best[1][0] / k, best[1][1] / k
+
+
+def full_circles(gray, centre, r, most=9):
+    """Radii (px, ascending) of the strongest full circles around the centre, for a rough face radius r."""
+    k = min(1, 450 / r)
+    g = cv2.GaussianBlur(cv2.resize(gray, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), (0, 0), .9).astype(np.float32)
+    rad = np.arange(.45 * r * k, 1.5 * r * k, .5)
+    e = _rings(g, centre[0] * k, centre[1] * k, rad)
+    found = []
+    for i in np.argsort(-e):
+        if e[i] < 1.0 or len(found) == most:
+            break
+        if all(abs(rad[i] / q - 1) > .022 for q in found):
+            found.append(rad[i])
+    return sorted(float(q / k) for q in found)
+
+
+def numbered_view(img, centre, radii, size=1200):
+    """(plain, numbered) square views of the face; circle n carries its number, spread around the clock."""
+    half = radii[-1] * 1.12
+    k = size / (2 * half)
+    M = np.float32([[k, 0, size / 2 - k * centre[0]], [0, k, size / 2 - k * centre[1]]])
+    plain = cv2.warpAffine(img, M, (size, size), flags=cv2.INTER_AREA, borderValue=(255, 255, 255))
+    v = plain.copy()
+    cols = [(0, 0, 255), (255, 90, 0), (0, 160, 0), (200, 0, 200), (0, 140, 255)]
+    for i, q in enumerate(radii):
+        c = cols[i % 5]
+        cv2.circle(v, (size // 2,) * 2, round(q * k), c, 2, cv2.LINE_AA)
+        for turn in (0, 180):
+            t = np.radians(-80 + turn + i * 160 / len(radii))
+            p = (size / 2 + q * k * np.cos(t), size / 2 + q * k * np.sin(t))
+            cv2.circle(v, (int(p[0]), int(p[1])), 17, c, -1, cv2.LINE_AA)
+            cv2.putText(v, str(i + 1), (int(p[0]) - 9, int(p[1]) + 9), 0, .85, (255, 255, 255), 2, cv2.LINE_AA)
+    return plain, v
+
+
+def cut(img, circle, size=TEX):
+    """Square texture of a circle in the photo."""
+    cx, cy, r = circle
+    k = size / (2 * r)
+    M = np.float32([[k, 0, size / 2 - k * cx], [0, k, size / 2 - k * cy]])
+    flags = cv2.INTER_CUBIC if k > 1 else cv2.INTER_AREA
+    t = cv2.warpAffine(img, M, (size, size), flags=flags, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    return (t + .5 * (t - cv2.GaussianBlur(t, (0, 0), 2.0))).clip(0, 255).astype(np.uint8)
+
+
+def clean_bezel(tex, inner):
+    """Take the studio's reflections off a dark glossy bezel: keep the light print, put its true dark colour beneath."""
+    f = tex.astype(np.float32)
+    yy, xx = np.mgrid[:TEX, :TEX] - (TEX - 1) / 2
+    rho = np.hypot(xx, yy) / (TEX / 2)
+    ring = (rho > inner + .01) & (rho < .985)
+    y = f.mean(2)
+    y[~ring] = np.median(y[ring])
+    size = int(.055 * TEX) | 1  # wider than any stroke of the print
+    base = cv2.GaussianBlur(cv2.morphologyEx(y, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))), (0, 0), size / 4)
+    lift = np.clip((y - base) / np.maximum(255 - base, 40), 0, 1)  # share of the way from the bezel's tone to white
+    ink = np.clip((lift - .22) / .33, 0, 1)
+    # where most of the surface is light it is a reflection, not print: better a missing number than a white patch
+    small = cv2.resize(y, (512, 512), interpolation=cv2.INTER_AREA).clip(0, 255).astype(np.uint8)
+    glare = cv2.dilate((cv2.medianBlur(small, 31) > 115).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(np.float32)
+    ink = (ink * (1 - cv2.GaussianBlur(cv2.resize(glare, (TEX, TEX)), (0, 0), 4)))[..., None]
+    dark = f[ring][y[ring] <= np.percentile(y[ring], 25)].mean(0)
+    dark = np.minimum(dark, dark / max(dark.max(), 1) * 60)
+    return (dark * (1 - ink) + 225 * ink).astype(np.uint8)
+
+
+def bezel_glare(img, bezel, dial):
+    """Share of a dark bezel that a reflection has turned light (0 = clean)."""
+    b = cut(img, bezel, 512).astype(np.float32).mean(2)
+    yy, xx = np.mgrid[:512, :512] - 255.5
+    rho = np.hypot(xx, yy) / 256
+    ring = (rho > dial[2] / bezel[2] + .05) & (rho < .95)
+    sector = ((np.arctan2(yy, xx) + np.pi) / (2 * np.pi) * 36).astype(int) % 36
+    return float(np.mean([np.median(b[ring & (sector == i)]) > 120 for i in range(36)]))
+
+
+def build_face(photo, out, spec, face):
+    """Dial (hands and subdials as photographed) and, if it carries print, the bezel. Adds spec["face"]."""
+    out = Path(out)
+    img = cv2.imread(str(photo))
+    bezel, dial = face["bezel_circle"], face["dial_circle"]
+    d = cut(img, dial)
+    yy, xx = np.mgrid[:TEX, :TEX] - (TEX - 1) / 2
+    rim = np.hypot(xx, yy) > TEX / 2 * .985
+    d[rim] = np.median(d[(np.hypot(xx, yy) > TEX / 2 * .93) & ~rim], 0)
+    # bring the photo's exposure to a normal one: brightest dial areas near white only if they are light
+    top = np.percentile(cv2.cvtColor(d, cv2.COLOR_BGR2GRAY)[~rim & (np.hypot(xx, yy) < TEX / 2)], 90)
+    if top > 150:
+        d = np.clip(d * (236 / top), 0, 245).astype(np.uint8)
+    cv2.imwrite(str(out / "dial.png"), d)
+    if face["bezel"] != "plain":
+        b = cut(img, bezel)
+        cv2.imwrite(str(out / "bezel.png"), clean_bezel(b, dial[2] / bezel[2]) if face["bezel"] == "printed_dark" else b)
+    (out / "hands.json").write_text(json.dumps({"source": Path(photo).name, "main": [], "sub": []}))
+    spec["face"] = {"dial_ratio": round(dial[2] / bezel[2], 4), "bezel": face["bezel"], "pushers": bool(face["pushers"]),
+                    "crown": face["crown"]}
+    return bezel, dial
+
+
 def blue_mask(bgr):
     """Blue pixels, following faint thin tips as long as they touch clearly blue ones."""
     b, g, r = [c.astype(np.int16) for c in cv2.split(cv2.GaussianBlur(bgr, (3, 3), 0))]
