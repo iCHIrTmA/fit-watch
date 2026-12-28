@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fit-watch: see any watch on your own wrist</title>
+<meta name="description" content="Photograph your wrist, name a watch, and see it at true size before you buy.">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="/">fit-watch</a>
+  <ol id="steps" aria-label="Progress"><li>Order</li><li>Check</li><li>Render</li><li>Pictures</li></ol>
+</header>
+<main>
+  <p id="alert" role="alert" hidden></p>
+
+  <section id="order">
+    <h1>See the watch on your wrist before you buy it</h1>
+    <p class="lead">Name a watch and add photos of your wrist. You get 10 pictures of it at true size, and a straight answer on how it fits.</p>
+    <form id="form" novalidate>
+      <div class="field">
+        <label for="watch">Which watch?</label>
+        <textarea id="watch" name="watch" rows="2" maxlength="6000" placeholder="Seiko SPB495J1" aria-describedby="watch-help"></textarea>
+        <p class="help" id="watch-help">A reference number, a product link, or the specs pasted in. Round watches only for now.</p>
+      </div>
+
+      <div class="field">
+        <span class="label" id="photos-label">Photos of your wrist</span>
+        <div class="guide">
+          <svg viewBox="0 0 300 170" role="img" aria-label="Drawing: a left forearm lying flat across the picture, back of the wrist facing the camera, with the hand partly visible on the right">
+            <rect width="300" height="170" rx="8" fill="#dfe5ec"/>
+            <path d="M0 52 C60 56 110 60 150 62 C175 60 196 48 226 44 C250 41 276 44 300 50 L300 132 C282 138 262 140 246 134 C226 124 200 112 152 110 C105 112 55 118 0 124 Z" fill="#d9ab8b"/>
+            <path d="M222 128 C236 142 258 152 286 152 C296 152 300 148 300 142 L300 126 Z" fill="#cd9c7c"/>
+            <ellipse cx="172" cy="70" rx="10" ry="6" fill="#e6bd9f"/>
+            <circle cx="122" cy="86" r="25" fill="none" stroke="#23408e" stroke-width="2" stroke-dasharray="5 4"/>
+            <path d="M10 26 V10 H26 M274 10 H290 V26 M290 144 V160 H274 M26 160 H10 V144" fill="none" stroke="#56606d" stroke-width="2.5"/>
+          </svg>
+          <ul>
+            <li>Left wrist, with <strong>the back of it squarely facing the camera</strong></li>
+            <li>Forearm across the picture, part of the hand visible</li>
+            <li>Phone 20–30 cm away, good light, sharp focus</li>
+            <li>Bare wrist: no watch, sleeve or bracelet</li>
+          </ul>
+        </div>
+        <label class="drop" id="drop"><input type="file" id="photos" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif" aria-labelledby="photos-label"><span>Add 1 to 10 photos</span></label>
+        <ul id="thumbs" class="thumbs" aria-label="Chosen photos"></ul>
+      </div>
+
+      <fieldset class="field">
+        <legend>Your wrist size <small>optional, but it makes the scale right</small></legend>
+        <div class="row">
+          <div><label for="circ">Around the wrist</label>
+            <span class="unit"><input id="circ" name="wrist_circumference" inputmode="decimal" autocomplete="off" placeholder="17.5"><select name="unit" aria-label="Unit"><option value="cm">cm</option><option value="in">in</option></select></span></div>
+          <div><label for="flat">Flat width across the top</label>
+            <span class="unit"><input id="flat" name="flat_width" inputmode="decimal" autocomplete="off" placeholder="56"><b>mm</b></span></div>
+        </div>
+      </fieldset>
+
+      <details class="field"><summary>Add your own photo of the watch</summary>
+        <p class="help">Taken straight at the dial. It is used for the dial if it is clear enough.</p>
+        <input type="file" id="own" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif" aria-label="Photos of the watch, up to 3">
+      </details>
+
+      <button class="primary" id="send">Continue to preview</button>
+      <p class="help">Your uploaded files are deleted once they're measured, and the pictures after 24 hours.</p>
+    </form>
+  </section>
+
+  <section id="wait" hidden aria-live="polite">
+    <h1 id="wait-title"></h1>
+    <p class="lead" id="wait-text"></p>
+    <progress id="bar" max="10"></progress>
+  </section>
+
+  <section id="check" hidden>
+    <h1>Does the disc lie flat on your wrist?</h1>
+    <p class="lead">The grey disc is the size of the watch. If it looks tipped, move the slider until it rests on the skin like a coin would.</p>
+    <div id="previews"></div>
+    <div class="bar"><button class="primary" id="go">Looks right, render</button><span class="help" id="go-help"></span></div>
+  </section>
+
+  <section id="result" hidden>
+    <div class="head"><h1 id="result-title"></h1><a class="button" id="zip" download>Download all</a></div>
+    <div id="gallery"></div>
+  </section>
+
+  <aside id="panel" hidden>
+    <section class="fit"><h2 id="fit-head"></h2><ul id="fit-points"></ul></section>
+    <section><h2 id="spec-head">Spec sheet</h2><dl id="spec"></dl><ul id="notes"></ul><p class="help" id="sources"></p></section>
+    <section class="chat"><h2>Ask about this watch</h2>
+      <div id="log" role="log" aria-live="polite"></div>
+      <form id="ask"><input id="q" maxlength="600" autocomplete="off" aria-label="Your question" placeholder="Would it look too big for an office?"><button>Ask</button></form></section>
+    <details><summary>Timings</summary><dl id="times"></dl></details>
+    <a class="button" href="/" id="again">Start a new order</a>
+  </aside>
+</main>
+<dialog id="zoom"><img alt=""><div><a class="button" download>Download</a><button type="button">Close</button></div></dialog>
+<footer>A Fly.io Hack-mas prototype. The pictures are renderings: check the maker's specs before you buy.</footer>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

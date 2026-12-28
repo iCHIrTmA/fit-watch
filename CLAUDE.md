@@ -62,8 +62,8 @@ http://sprite.internal/v1/gateway/<provider>/<connection_id>/<path>
 
 No Authorization header; the gateway identifies the Sprite. List what this Sprite can
 use: `GET http://sprite.internal/v1/gateway/list` (`connections[]` with `provider`, `id`, `gateway_base_url`).
-Read `gateway_base_url` from that list at startup — don't hard-code ids. Anthropic's provider name
-is `claude`. (`https://api.sprites.dev/v1/gateway` returns 404 from inside the Sprite.)
+Read `gateway_base_url` from that list at startup — don't hard-code ids. The provider name is
+`anthropic` (API key; the linked-billing `claude` connector got stuck on a token refresh and was removed). (`https://api.sprites.dev/v1/gateway` returns 404 from inside the Sprite.)
 
 - **Anthropic** → `/v1/messages` (header `anthropic-version: 2023-06-01`).
   Models: `claude-sonnet-5-5` for spec extraction + vision (picking/validating the
@@ -229,11 +229,9 @@ Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per p
 
 ### Roll by disc comparison (Dec 27)
 
-- Asking Claude for the angle directly is erratic (-30 to 65 deg on one photo). Default is now `disc_roll.py`: a disc drawn
-  at 7 rolls, Sonnet picks the one lying flat, average of 6 shuffled comparisons. Still a starting guess only: over 24 picks
-  the coin photos (true 10 / 46 / 61) average 31 / 44 / 53, and a six-pick average moves by about 6 deg between runs.
-- So the visitor needs a tilt slider: call `estimate` once, keep `base_roll`, then pass `roll=base_roll, tilt=<slider>`;
-  `disc_roll.preview` draws the quick picture. Re-estimating on every slider move would change the angle at random.
+- Asking Claude for the angle directly is erratic (-30 to 65 deg on one photo). Picking the disc that lies flat is better
+  but one pick scatters by about 16 deg. Since Dec 28 the hand landmarks are the default roll and `--disc-pick` uses one pick.
+- Neither meets the tilt target, so the visitor checks a disc preview and can tilt it: `estimate` once, then `retilt`.
 - `cv2.seamlessClone` silently does almost nothing in this OpenCV build; `coin_truth.py` blends by hand.
 
 ## 8. Lighting, render, composite
@@ -275,6 +273,17 @@ Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per p
 
 Pre-build and cache a handful of popular references (SPB495J1 first). Log per-stage timings
 for every job and show them in a debug panel.
+
+### Day 3 results (Dec 28, one Sprite)
+
+- 10 photos: 73 s in all (8 s analysis, 64 s for rendering and compositing); 1 photo with 9 close-ups: 9 s.
+- 32 samples, bounces 8/4/6, watch crop at most 700 px: about 6 s per render, of which 1.7 s is fixed cost.
+  `adaptive_min_samples` must be set (8); the automatic minimum is above 32. Several render processes gain about 4 %.
+- Persistent data: overwriting an image's pixels is NOT picked up; give the world a new image per photo.
+- The app process must not import bpy; Blender runs in a spawned process owned by `agent.Renderer`.
+- iPhone JPEGs open as format "MPO". Product pages show sibling colours, so the photo must match the spec's dial colour.
+- Visitors' pasted specs and links never overwrite the shared watch cache.
+- The app is the Sprite's `http` service (port 8080). Automation `purge-orders` deletes expired orders hourly.
 
 ## 10. Safeguards (public demo)
 
