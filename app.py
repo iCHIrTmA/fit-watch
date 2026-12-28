@@ -39,7 +39,7 @@ import wrist_pose
 ROOT = Path(__file__).parent
 JOBS = ROOT / "data" / "jobs"
 DB = ROOT / "data" / "jobs.sqlite"
-ORDERS_PER_HOUR = int(os.environ.get("ORDERS_PER_HOUR", 3))     # per visitor
+ORDERS_PER_HOUR = int(os.environ.get("ORDERS_PER_HOUR", 10))     # per visitor
 ORDERS_PER_DAY = int(os.environ.get("ORDERS_PER_DAY", 60))      # everyone together
 CHATS_PER_ORDER, CHATS_PER_DAY = 20, 400
 MAX_PHOTOS, MAX_FILE, MAX_WATCH_PHOTOS = 10, 15_000_000, 3

@@ -287,7 +287,7 @@ for every job and show them in a debug panel.
 
 ## 10. Safeguards (public demo)
 
-Per-IP rate limit (e.g. 3 orders/hour), daily global cap, Sprite spend limit,
+Per-IP rate limit (10 orders/hour), daily global cap, Sprite spend limit,
 max 10 photos × 15 MB, reject photos with no hand/wrist detected, delete
 `data/jobs/*` after 24 h, never log photo contents.
 
