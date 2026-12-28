@@ -2,13 +2,12 @@
 
     python disc_roll.py data/test/wrist/IMG_042*.jpeg --wrist-cm 17.8     test against the 24 mm coin
 
-wrist_pose.py uses the average pick as its starting roll. One pick is noisy and the average leans toward the middle
-(20 deg off on one of three coin photos), so the visitor can correct it with a tilt setting.
+Optional (wrist_pose.estimate(disc_pick=True), run_order.py --disc-pick): one pick per photo replaces the hand-landmark
+roll. A single pick scatters by about 16 deg, so the visitor's tilt setting matters either way.
 """
 import argparse
 import base64
 import string
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -30,12 +29,12 @@ skin curves away. Then compare all the pictures. Do not assume the disc facing t
 turned well away from the camera. best = the letter that fits, second = the next closest."""
 
 
-def draw(rgb, pose, shift=0.0):
+def draw(rgb, pose, shift=0.0, radius=RADIUS):
     """Paint the disc into a copy of rgb. shift moves it along the forearm (mm, + toward the hand)."""
     R, f = pose["R"], pose["f_px"]
     h, w = rgb.shape[:2]
     t = np.linspace(0, 2 * np.pi, 181)[:-1]
-    ring = np.c_[shift + RADIUS * np.cos(t), RADIUS * np.sin(t)]
+    ring = np.c_[shift + radius * np.cos(t), radius * np.sin(t)]
     S = 8
 
     def pts(r, z):
@@ -88,37 +87,26 @@ def ask(images, rolls, rng, **kw):
     return at(r["best"]), at(r["second"]), r["evidence"]
 
 
-def estimate_roll(rgb, pose_at, repeats=6, effort="low", timeout=20):
-    """Average pick of several shuffled comparisons run in parallel -> (roll, picks)."""
-    images = pictures(rgb, pose_at, CANDIDATES)
-
-    def one(_):
-        try:
-            return ask(images, CANDIDATES, np.random.default_rng(), effort=effort, timeout=timeout)[0]
-        except (gateway.GatewayError, OSError, KeyError, ValueError) as e:
-            return e
-
-    with ThreadPoolExecutor(repeats) as ex:
-        got = list(ex.map(one, range(repeats)))
-    picks = [g for g in got if not isinstance(g, Exception)]
-    if len(picks) < (repeats + 1) // 2:
-        raise gateway.GatewayError(f"only {len(picks)} of {repeats} disc comparisons worked: "
-                                   f"{next(g for g in got if isinstance(g, Exception))}")
-    return float(np.mean(picks)), picks
+def estimate_roll(rgb, pose_at, timeout=15):
+    """One comparison in shuffled order -> roll."""
+    try:
+        return ask(pictures(rgb, pose_at, CANDIDATES), CANDIDATES, np.random.default_rng(), effort="low", timeout=timeout)[0]
+    except (KeyError, ValueError) as e:
+        raise gateway.GatewayError(f"unusable disc comparison: {e}")
 
 
-def preview(rgb, pose, width=900):
+def preview(rgb, pose, width=900, radius=RADIUS):
     """Quick picture of the disc at the current roll, for adjusting the tilt before rendering."""
-    return crop_view(draw(rgb, pose), pose, width)
+    return crop_view(draw(rgb, pose, radius=radius), pose, width)
 
 
 def test(path, circ, control):
     from wrist_pose import validate
     v = validate(path, circ, None, True)
-    if v["pose"]["roll_source"] != "claude discs":
+    if v["pose"]["roll_source"] != "claude disc":
         raise SystemExit(v["pose"].get("vision_error"))
-    print(f"{Path(path).stem}: picks {v['pose']['disc_picks']}")
-    for name, roll in (("average pick", v["pose"]["roll"]), (f"always {control:.0f}", control)):
+    print(Path(path).stem)
+    for name, roll in (("one pick", v["pose"]["roll"]), (f"always {control:.0f}", control)):
         v = validate(path, circ, None, False, roll)
         print(f"   {name:13s} roll {roll:3.0f} vs {v['roll_true']:.0f}   scale {v['scale_err_pct']:+.1f}%   "
               f"tilt error {v['tilt_err_deg']:.1f} deg")

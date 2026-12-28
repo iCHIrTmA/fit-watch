@@ -31,7 +31,7 @@ METALS = {"rose": (.72, .42, .30), "yellow": (.78, .56, .24), "gold": (.78, .56,
 COLORS = {"black": (.0075, .0075, .008), "brown": (.06, .022, .009), "tan": (.25, .11, .04), "navy": (.006, .012, .04),
           "blue": (.01, .025, .09), "grey": (.09, .09, .09), "gray": (.09, .09, .09), "white": (.6, .6, .58),
           "green": (.012, .035, .016), "red": (.16, .01, .01), "beige": (.4, .3, .2), "cream": (.5, .44, .33),
-          "burgundy": (.06, .006, .01), "orange": (.4, .1, .01)}
+          "burgundy": (.06, .006, .01), "steel": (.16, .16, .165), "silver": (.16, .16, .165), "orange": (.4, .1, .01)}
 
 
 def pick(table, name, default):
@@ -382,7 +382,8 @@ def build_watch(spec, watch_dir, wrist=None):
 
 # ---------- scene ----------
 
-def reset_scene(samples=64, threads=0):
+def reset_scene(samples=64, threads=0, bounces=(10, 6, 10)):
+    """bounces = (max, glossy, transmission)."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
     sc.unit_settings.system, sc.unit_settings.scale_length = "METRIC", .001
@@ -391,7 +392,7 @@ def reset_scene(samples=64, threads=0):
     c.device, c.samples, c.use_adaptive_sampling, c.adaptive_threshold = "CPU", samples, True, .02
     c.use_denoising, c.denoiser = True, "OPENIMAGEDENOISE"
     c.caustics_reflective = c.caustics_refractive = False
-    c.blur_glossy, c.max_bounces, c.glossy_bounces, c.transmission_bounces = .5, 10, 6, 10
+    c.blur_glossy, c.max_bounces, c.glossy_bounces, c.transmission_bounces = .5, *bounces
     if threads:
         sc.render.threads_mode, sc.render.threads = "FIXED", threads
     sc.view_settings.view_transform = "Standard"

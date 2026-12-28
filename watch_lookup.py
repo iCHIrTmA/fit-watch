@@ -5,11 +5,13 @@
 """
 import argparse
 import base64
+import hashlib
 import io
 import ipaddress
 import json
 import re
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -233,8 +235,21 @@ def _index():
     return json.loads(INDEX.read_text()) if INDEX.exists() else {}
 
 
-def lookup(query, refresh=False):
-    """Return (spec, directory, timings)."""
+_index_lock = threading.Lock()
+
+
+def _directory(kind, query, ref, private):
+    """Where a new result goes. Only plain name searches fill the shared entry for a reference: a visitor's pasted specs
+    or link can claim any reference, so they must not replace what other visitors get."""
+    if kind == "specs" and private:
+        return Path(private)
+    if kind != "name":
+        return CACHE / f"{ref}-{hashlib.sha1(_key(query).encode()).hexdigest()[:8].upper()}"
+    return CACHE / ref
+
+
+def lookup(query, refresh=False, private=None):
+    """Return (spec, directory, timings). private: folder for results that come from pasted specs."""
     t0, times = time.time(), {}
     query = query.strip()
     if not query:
@@ -271,7 +286,9 @@ def lookup(query, refresh=False):
 
     name = spec["reference"] or f"{spec['brand']}-{spec['model']}"
     ref = re.sub(r"[^A-Z0-9-]+", "-", name.upper()).strip("-")[:60] or "UNKNOWN"
-    out = CACHE / ref
+    out = _directory(kind, query, ref, private)
+    if not refresh and (out / "spec.json").exists():  # known under another name
+        spec, img = json.loads((out / "spec.json").read_text()), None
     out.mkdir(parents=True, exist_ok=True)
     if img:
         img.save(out / "product.jpg", quality=95)
@@ -283,9 +300,11 @@ def lookup(query, refresh=False):
                 print(f"warning: no dial texture: {e}")
         times["dial"] = time.time() - t
     (out / "spec.json").write_text(json.dumps(spec, indent=2, ensure_ascii=False))
-    idx = _index()
-    idx[_key(query)] = ref
-    INDEX.write_text(json.dumps(idx, indent=1))
+    if out.parent == CACHE:
+        with _index_lock:
+            idx = _index()
+            idx[_key(query)] = out.name
+            INDEX.write_text(json.dumps(idx, indent=1))
     times["total"] = time.time() - t0
     return spec, out, times
 

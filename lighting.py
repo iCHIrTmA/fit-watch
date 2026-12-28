@@ -10,6 +10,7 @@ import numpy as np
 
 LAMP_RADIUS = 8.0   # deg; matches the soft edge of the coins' real shadows
 LAMP_MIN = 35       # deg above the dial; a lower lamp would leave the dial in the bezel's shadow
+GLARE_GAP = 24      # deg kept between the lamp and the direction the dial mirrors to the camera
 SKIN_ALBEDO = .42   # luminance; sets the exposure, since skin and light level cannot be told apart
 LUMA = np.array([.2126, .7152, .0722])
 
@@ -67,8 +68,22 @@ def probe(lin, pose, scale):
     _, a, (fill, key) = best
     a = np.clip(a, np.radians(LAMP_MIN), np.radians(180 - LAMP_MIN))
     d = np.cos(a) * R[:, 1] + np.sin(a) * R[:, 2]
+    d = clear_glare(d / np.linalg.norm(d), R[:, 2], -pose["t"] / np.linalg.norm(pose["t"]))
     top = rgb[y > np.percentile(y, 50)].mean(0)
-    return d / np.linalg.norm(d), float(key), float(fill), top / (top @ LUMA) * SKIN_ALBEDO
+    return d, float(key), float(fill), top / (top @ LUMA) * SKIN_ALBEDO
+
+
+def clear_glare(lamp, dial, to_camera):
+    """Move the lamp just enough that its reflection doesn't white out the dial."""
+    mirror = 2 * (dial @ to_camera) * dial - to_camera
+    off = np.arccos(np.clip(lamp @ mirror, -1, 1))
+    gap = np.radians(GLARE_GAP)
+    if off >= gap:
+        return lamp
+    side = lamp - (lamp @ mirror) * mirror
+    if np.linalg.norm(side) < 1e-3:
+        side = np.cross(mirror, [0, 0, 1.0]) + 1e-6
+    return np.cos(gap) * mirror + np.sin(gap) * side / np.linalg.norm(side)
 
 
 def environment(photo, pose, h=256):

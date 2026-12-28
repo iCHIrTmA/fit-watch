@@ -9,11 +9,12 @@ positive when the thumb side comes into view.
 
   position and scale   outline of the arm + wrist measurements, exact perspective tangents to the wrist section
   direction            forearm axis in the image + a fixed slope away from the camera
-  roll                 average of Claude's disc comparisons (disc_roll.py), else MediaPipe hand landmarks; plus a manual tilt
+  roll                 MediaPipe hand landmarks (optionally one Claude disc comparison, disc_roll.py) plus the visitor's tilt
 """
 import argparse
 import atexit
 import os
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -31,13 +32,19 @@ WORK = 1000          # long side used for analysis
 FLAT_RATIO = .315    # flat wrist width / circumference
 SLOPE = 18.0         # deg the forearm falls away from a phone held by its owner (measured on 3 coin photos)
 EXPONENT, DEPTH_RATIO, SINK = 2.8, .74, .7  # section shape fitted to the 3 coin photos (one wrist)
+GUESSED_ROLL = 15.0  # when the landmarks can't tell and the visitor wants the photo used anyway
 EDGE_LOSS = 1.5      # mm: the outline's effective half width is a little under half the flat width
 MODEL = Path(__file__).parent / "data/models/hand_landmarker.task"
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 
 
 class PoseError(ValueError):
-    """The photo cannot be used; the message is safe to show to the visitor."""
+    """The photo cannot be used; the message is safe to show to the visitor.
+    can_force: estimate(force=True) would still give a pose, with a guessed roll."""
+
+    def __init__(self, message, can_force=False):
+        super().__init__(message)
+        self.can_force = can_force
 
 
 # ---------- photo ----------
@@ -150,21 +157,20 @@ def forearm(mask, wrist_mm, hand_xy, hole=None):
 
 # ---------- roll ----------
 
-_landmarker = None
+_local = threading.local()  # a landmarker is not thread-safe
 
 
 def landmarker():
-    global _landmarker
-    if _landmarker is None:
+    if not hasattr(_local, "landmarker"):
         from mediapipe.tasks.python import BaseOptions, vision
         if not MODEL.exists():
             MODEL.parent.mkdir(parents=True, exist_ok=True)
             urllib.request.urlretrieve(MODEL_URL, MODEL)
-        _landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+        _local.landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(MODEL)), num_hands=1,
             min_hand_detection_confidence=.05, min_hand_presence_confidence=.05))
-        atexit.register(_landmarker.close)
-    return _landmarker
+        atexit.register(_local.landmarker.close)
+    return _local.landmarker
 
 
 def hand_votes(small, angle):
@@ -209,7 +215,7 @@ def roll_from_votes(votes, axis, view):
         if left and abs(a) < 90:
             rolls.append(a)
     if len(rolls) < 2:
-        raise PoseError("The back of the wrist isn't visible in this photo.")
+        raise PoseError("The back of the wrist doesn't seem to be visible in this photo.", can_force=True)
     return float(np.clip(np.median(rolls), -15, 75)), float(np.std(rolls)), len(rolls)
 
 
@@ -249,11 +255,11 @@ def solve(axis, Z, station, half_px, d, f, c, a, b):
     return r.x[1] * ray(station + r.x[0] * nrm)
 
 
-def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None, hole=None, tilt=0.0):
+def estimate(rgb, f, circumference_mm=None, flat_mm=None, disc_pick=False, roll=None, hole=None, tilt=0.0, force=False):
     """Pose for one photo. rgb and f at the same (any) resolution; image points in the result use that resolution.
 
-    tilt (deg) is the visitor's correction, added to the roll. Claude's estimate varies between calls, so to adjust a
-    pose pass back its "base_roll" as roll together with the new tilt.
+    tilt (deg) is the visitor's correction, added to the roll; retilt() changes it afterwards.
+    force: accept a photo whose back of the wrist was not recognised, with GUESSED_ROLL.
     """
     t0 = time.time()
     h, w = rgb.shape[:2]
@@ -263,6 +269,8 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None
     a, b, source = wrist_size(circumference_mm, flat_mm)
 
     ys, xs = np.nonzero(mask)
+    if len(xs) < 5000:
+        raise PoseError("No arm found in this photo.")
     p = np.c_[xs, ys].astype(float)
     d0 = np.linalg.svd(p[::17] - p.mean(0), full_matrices=False)[2][0]
     d0 *= np.sign(d0[0]) or 1
@@ -277,36 +285,39 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, vision=True, roll=None
     view = np.array([-(station[0] - c[0]) / fs, (station[1] - c[1]) / fs, 1.0])
     view /= np.linalg.norm(view)
     axis = along * np.cos(np.radians(SLOPE)) - np.array([0, 0, 1]) * np.sin(np.radians(SLOPE))
-    info = {}
-    hand_roll, spread, n = roll_from_votes(votes, axis, view)
-    info["hand_roll"], info["hand_spread"], info["hand_votes"] = hand_roll, spread, n
-
-    def place(r):
-        v, u = frame(axis, view)
-        Z = np.cos(np.radians(r)) * v + np.sin(np.radians(r)) * u
-        C = solve(axis, Z, station, half_px, d, fs, c, a, b)
-        return np.c_[axis, np.cross(Z, axis), Z], C + Z * (b - SINK)
-
-    def disc_pose(r):
-        R, t = place(r)
-        return {"R": R, "t": t, "f_px": f, "station": station / k, "px_per_mm": f / -t[2]}
-
+    pose = {"f_px": f, "size": (w, h), "scale_source": source, "station": station / k, "mask": mask, "half_px": half_px / k,
+            "wrist": {"half_width": a, "half_depth": b, "exponent": EXPONENT, "sink": SINK, "strap_gap": .4},
+            "geom": dict(axis=axis, view=view, station=station, half_px=half_px, d=d, f=fs, c=c)}
     how = "given"
     if roll is None:
-        roll, how = hand_roll, "hand landmarks"
-        if vision:
+        try:
+            roll, pose["hand_spread"], pose["hand_votes"] = roll_from_votes(votes, axis, view)
+            how = "hand landmarks"
+        except PoseError:
+            if not force:
+                raise
+            roll, how = GUESSED_ROLL, "guess"
+        if disc_pick:
             try:
-                roll, info["disc_picks"] = disc_roll.estimate_roll(rgb, disc_pose)
-                how = "claude discs"
+                roll, how = disc_roll.estimate_roll(rgb, lambda r: retilt({**pose, "base_roll": r}, 0)), "claude disc"
             except (gateway.GatewayError, OSError) as e:
-                info["vision_error"] = str(e)[:160]
-    info["base_roll"], info["tilt"] = roll, tilt
-    roll = float(np.clip(roll + tilt, -85, 85))
-    R, origin = place(roll)
-    return {"R": R, "t": origin, "f_px": f, "size": (w, h), "roll": roll, "roll_source": how, "scale_source": source,
-            "px_per_mm": f / -origin[2], "station": station / k, "mask": mask, "half_px": half_px / k, **info,
-            "wrist": {"half_width": a, "half_depth": b, "exponent": EXPONENT, "sink": SINK,
-                      "strap_gap": .4}, "seconds": time.time() - t0}
+                pose["vision_error"] = str(e)[:160]
+    pose.update(base_roll=float(roll), roll_source=how)
+    pose = retilt(pose, tilt)
+    pose["seconds"] = time.time() - t0
+    return pose
+
+
+def retilt(pose, tilt):
+    """The same pose with another visitor tilt (fast: no photo analysis)."""
+    g, w = pose["geom"], pose["wrist"]
+    roll = float(np.clip(pose["base_roll"] + tilt, -85, 85))
+    v, u = frame(g["axis"], g["view"])
+    Z = np.cos(np.radians(roll)) * v + np.sin(np.radians(roll)) * u
+    C = solve(g["axis"], Z, g["station"], g["half_px"], g["d"], g["f"], g["c"], w["half_width"], w["half_depth"])
+    t = C + Z * (w["half_depth"] - w["sink"])
+    return {**pose, "R": np.c_[g["axis"], np.cross(Z, g["axis"]), Z], "t": t, "roll": roll, "tilt": float(tilt),
+            "px_per_mm": pose["f_px"] / -t[2]}
 
 
 def project(P, f, size):
@@ -314,7 +325,21 @@ def project(P, f, size):
     return np.c_[size[0] / 2 - f * P[:, 0] / P[:, 2], size[1] / 2 + f * P[:, 1] / P[:, 2]]
 
 
-def validate(path, circ, flat, vision, roll=None):
+def crop_box(spec, pose, size):
+    """Pixel box (x0, y0, x1, y1) around the visible part of the watch and strap, plus room for the shadow."""
+    f, size = pose["f_px"] * size[0] / pose["size"][0], np.asarray(size)
+    w, half = pose["wrist"], spec["case_diameter_mm"] / 2
+    box = np.array([(x, y, z) for x in (-half, half + 4) for y in (-w["half_width"] - 5, w["half_width"] + 5)
+                    for z in (-w["half_depth"], spec["thickness_mm"])])
+    q = project(box @ pose["R"].T + pose["t"], f, size)
+    pad = 9 * f / -pose["t"][2]
+    lo, hi = np.maximum(np.floor(q.min(0) - pad), 0), np.minimum(np.ceil(q.max(0) + pad), size)
+    if (hi - lo).min() < 40:
+        raise RuntimeError("the watch falls outside the photo")
+    return *lo.astype(int), *hi.astype(int)
+
+
+def validate(path, circ, flat, disc_pick=False, roll=None):
     """Compare with the 24 mm coin. The coin is found first and painted out before the estimate."""
     from coin_truth import find_coin, remove_coin
     rgb, f = load(path)
@@ -324,7 +349,7 @@ def validate(path, circ, flat, vision, roll=None):
         raise SystemExit(f"{path}: no coin found")
     hole = coin["face"]
     hole = np.r_[hole, hole + [0, .25 * np.ptp(hole[:, 0])]]
-    p = estimate(remove_coin(rgb, coin), f, circ, flat, vision, roll, hole)
+    p = estimate(remove_coin(rgb, coin), f, circ, flat, disc_pick, roll, hole)
     n, Z = coin["normal"], p["R"][:, 2]
     top = p["t"] + Z * SINK
     ray = coin["centre"] / np.linalg.norm(coin["centre"])
@@ -342,14 +367,14 @@ if __name__ == "__main__":
     ap.add_argument("--wrist-cm", type=float)
     ap.add_argument("--flat-mm", type=float)
     ap.add_argument("--validate", action="store_true")
-    ap.add_argument("--no-vision", action="store_true")
+    ap.add_argument("--disc-pick", action="store_true", help="roll from one Claude disc comparison")
     a = ap.parse_args()
     circ = a.wrist_cm * 10 if a.wrist_cm else None
     for path in a.photos:
         name = Path(path).stem
         try:
             if a.validate:
-                r = validate(path, circ, a.flat_mm, not a.no_vision)
+                r = validate(path, circ, a.flat_mm, a.disc_pick)
                 p = r["pose"]
                 ok = lambda x, lim: "ok" if abs(x) <= lim else "MISS"
                 print(f"{name}: scale {r['scale_est']:.2f} vs {r['scale_true']:.2f} px/mm = {r['scale_err_pct']:+.1f}% "
@@ -357,9 +382,9 @@ if __name__ == "__main__":
                       f"roll {p['roll']:.0f} vs {r['roll_true']:.0f} ({p['roll_source']})")
             else:
                 rgb, f = load(path)
-                p = estimate(rgb, f, circ, a.flat_mm, not a.no_vision)
+                p = estimate(rgb, f, circ, a.flat_mm, a.disc_pick)
                 print(f"{name}: {p['px_per_mm']:.2f} px/mm, distance {-p['t'][2]:.0f} mm, roll {p['roll']:.0f} "
-                      f"({p['roll_source']}, {p['hand_votes']} votes, spread {p['hand_spread']:.0f}), {p['seconds']:.1f}s")
+                      f"({p['roll_source']}), {p['seconds']:.1f}s")
             if p.get("vision_error"):
                 print("   vision unavailable:", p["vision_error"][:110])
         except PoseError as e:

@@ -11,7 +11,6 @@ import requests
 GATEWAY = os.environ.get("SPRITES_GATEWAY", "http://sprite.internal/v1/gateway")
 SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
-PROVIDERS = {"anthropic": ("anthropic", "claude"), "firecrawl": ("firecrawl",)}
 
 
 class GatewayError(RuntimeError):
@@ -26,10 +25,9 @@ def connections():
 
 
 def base_url(service):
-    for provider in PROVIDERS[service]:  # in order of preference
-        for c in connections():
-            if c["provider"] == provider:
-                return c["gateway_base_url"]
+    for c in connections():
+        if c["provider"] == service:
+            return c["gateway_base_url"]
     raise GatewayError(f"no {service} connector is available to this Sprite")
 
 
