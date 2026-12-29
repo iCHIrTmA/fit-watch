@@ -204,6 +204,26 @@ says it is an example wrist. If the folder is empty, the app asks for a photo.
   by 15-30 deg against the coins. Five Claude picks per photo with the new preview pictures all lean toward the camera and are no better.
 - The example photos have their roll set by eye (`SAMPLE_ROLL`), and their skin is retouched for privacy (paler, marks on the hand evened out).
 
+### Video (Dec 29)
+
+- `clip.py` makes a 3 s loop from example photo 2: 19 angles rendered (about 45 s), blended to 72 frames, encoded with `imageio-ffmpeg`. No Claude.
+  Offered as a button on finished orders with the example wrist only; uploaded photos (fingers, busy backgrounds) are untested.
+- All 11 saved watches worked. Pictures always go first: a video waits between two angles while `pictures_due` is above 0.
+- Four visitors at once (cached watch): pictures after 24, 34, 43 and 53 s, videos after 92 to 194 s; alone 14 s and 47 s. Same files for all.
+- An order with video adds about 1.6 GB of memory. The Blender process ends itself when its server is gone.
+
+### Wrist photos and videos on the check page (Dec 29)
+
+- `POST /api/orders/<id>/photos` (up to 10 photos, or one video of 100 MB; 6 uploads per order) while the order is in `preview`. The first upload replaces
+  the example wrist, later ones are added. The order has `adding: true` meanwhile and can't be rendered; `photo_set` counts up when the photos change.
+- `wrist_video.py`: first 20 s, 18 frames, the two sharpest of each third are measured, up to three stills are kept. HDR is tone-mapped. ffmpeg is held to the
+  MP4/MOV or WebM reader and local files, so a disguised playlist can't open addresses. Tested with videos made from the example photos, not a real phone video.
+
+### Loading watch (Dec 29)
+
+- Every waiting state shows one inline SVG (`.clock` in `index.html`, copied by `clockCopy`), inspired by the Credor Eichi II (user's choice): white dial in a soft halo (no strap, lugs or crown), blue
+  markers, crescent on the seconds hand, no brand name. CSS turns the seconds hand once in 60 s without ticking; the other hands move at true speed.
+
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
 Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.

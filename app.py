@@ -32,11 +32,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 import agent
+import clip
 import disc_roll
 import fit
 import gateway
 import watch_lookup
 import wrist_pose
+import wrist_video
 
 ROOT = Path(__file__).parent
 JOBS = ROOT / "data" / "jobs"
@@ -46,11 +48,15 @@ ORDERS_PER_HOUR = int(os.environ.get("ORDERS_PER_HOUR", 10))     # per visitor
 ORDERS_PER_DAY = int(os.environ.get("ORDERS_PER_DAY", 60))      # everyone together
 CHATS_PER_ORDER, CHATS_PER_DAY = 20, 400
 MAX_PHOTOS, MAX_FILE, MAX_WATCH_PHOTOS = 10, 15_000_000, 5
+MAX_VIDEO = 100_000_000  # bytes, one per upload
+UPLOADS_PER_ORDER = 6   # times a visitor can add wrist photos or a video on the check page
 DESIGNS_PER_ORDER = 6   # times a visitor can add links or pictures of the watch
 MAX_BODY = (MAX_PHOTOS + MAX_WATCH_PHOTOS) * MAX_FILE + 100_000
 MAX_PIXELS = 60_000_000
 KEEP_HOURS, LIVE_HOURS = 24, 1
 MAX_OPEN = 6            # orders being analysed or rendered, or waiting for it
+MAX_VIDEOS = 4          # videos waiting or being made
+VIDEO_PHOTO = 1         # the example photo used for videos; only one with a closed hand works well
 MAX_LIVE = 8            # orders whose photos are held in memory
 LIMITS = (45, -70, 40, 25)  # visitor corrections: turn around the wrist (deg), along the arm (mm, from and to), rotate (deg)
 SAMPLE_ROLL = {"wrist1": 35, "wrist2": 25}  # deg, set by eye: the hand landmarks scatter by 15 deg on these
@@ -59,6 +65,24 @@ live = {}               # job id -> {"photos": [(rgb, f, pose)], "touched": time
 lock = threading.RLock()
 analysing = ThreadPoolExecutor(2, "analyse")
 rendering = ThreadPoolExecutor(1, "render")  # one order at a time gets the whole CPU
+filming = ThreadPoolExecutor(1, "video")     # videos give way to pictures, see film()
+pictures_due = 0        # picture jobs running or waiting
+
+
+def draw(job, *args):
+    """Queue work for the pictures. Videos stand aside until it is done."""
+    global pictures_due
+
+    def run():
+        global pictures_due
+        try:
+            job(*args)
+        finally:
+            with lock:
+                pictures_due -= 1
+    with lock:
+        pictures_due += 1
+    rendering.submit(run)
 
 
 # ---------- records ----------
@@ -209,7 +233,7 @@ def to_preview(jid, spec, **kw):
         s = load_job(jid)
         n = s.get("design", 0) + 1
         update(jid, stage="preview", design=n, need=None, fit=fit.assess(spec, *s["size"]), **kw)
-    rendering.submit(draw_design, jid, n)
+    draw(draw_design, jid, n)
 
 
 def redesign(jid, text, paths):
@@ -279,6 +303,50 @@ def analyse(jid, text, paths, own, circ, flat):
             p.unlink(missing_ok=True)  # the originals (with their location data) are no longer needed
 
 
+def more_photos(jid, paths, film):
+    """Wrist photos, or a video, added while placing the watch. They take the example wrist's place, or join the visitor's own."""
+    folder, made, note = JOBS / jid, [], ""
+    try:
+        awake()
+        s = load_job(jid)
+        found = agent.analyse(paths, *s["size"])
+        if film:
+            try:
+                parts = wrist_video.stills(film, folder)
+                made = [p for part in parts for p in part]
+                seen = iter(agent.analyse(made, *s["size"]))
+                parts = [[next(seen) for _ in part] for part in parts]
+                good = [next((r for r in part if not isinstance(r[2], Exception)), None) for part in parts]
+                good = [r for r in good if r] or [r for part in parts for r in part if r[2].can_force][:1]  # one the visitor may insist on
+                if not good:
+                    note = "I couldn't measure a wrist in that video. Film the back of a bare wrist with part of the hand in view, in good light."
+                found += good
+            except (ValueError, subprocess.SubprocessError) as e:
+                print(f"wrist video unusable: {type(e).__name__}", flush=True)
+                note = "That video couldn't be read. Try a shorter one, or add photos."
+        usable = [r for r in found if not isinstance(r[2], Exception) or r[2].can_force]
+        if not usable:
+            note = note or next((str(r[2]) for r in found), "")
+        with lock:
+            s = load_job(jid)
+            if usable and jid in live:
+                old = [] if s.get("sample") else live[jid]["photos"]
+                room = MAX_PHOTOS - len(old)
+                if len(found) > room:
+                    note = f"Only the first {room} were added: an order takes {MAX_PHOTOS} photos."
+                found = found[:room]
+                live[jid] |= {"photos": old + found, "touched": time.time()}
+                states = ([] if s.get("sample") else s["photos"]) + [photo_state(p) for *_, p in found]
+                update(jid, photos=states, count=len(states), photo_set=s.get("photo_set", 0) + 1, sample=False, moves={} if s.get("sample") else s.get("moves"))
+    except Exception as e:
+        print(f"adding photos failed: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        note = "Something went wrong with those files. Please try again."
+    finally:
+        update(jid, adding=False, add_note=note)
+        for p in [*paths, *made, *([film, *folder.glob(film.name + "_*.jpg")] if film else [])]:
+            p.unlink(missing_ok=True)
+
+
 def fail(jid, e):
     print(f"job failed: {type(e).__name__}: {str(e)[:300]}", flush=True)
     message = str(e) if type(e) in (LookupError, watch_lookup.NotRound, wrist_pose.PoseError) else \
@@ -312,6 +380,37 @@ def render(jid, chosen):
         fail(jid, e)
 
 
+def film(jid, n, photo, pose):
+    """The video of one finished order. Pictures of other orders go first, between two angles."""
+    def step(done, total):
+        while pictures_due:
+            time.sleep(.3)
+        with lock:
+            s = load_job(jid)
+            if s["stage"] != "done" or s["round"] != n:
+                raise clip.Stopped()
+            update(jid, video={"state": "working", "done": done, "of": total})
+    t = time.time()
+    try:
+        awake()
+        step(0, clip.ANGLES)
+        s = load_job(jid)
+        clip.make(photo, pose, s["spec"], s["watch_dir"], images_dir(jid, s) / "wrist.mp4", step)
+        with lock:
+            s = load_job(jid)
+            if s["stage"] == "done" and s["round"] == n:
+                update(jid, video={"state": "ready"})
+                add_time(jid, "video", time.time() - t)
+        print(f"video done: {time.time() - t:.0f} s", flush=True)
+    except (clip.Stopped, HTTPException):
+        pass  # corrected, rendered again or deleted meanwhile
+    except Exception as e:
+        print(f"video failed: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        with lock:
+            if load_job(jid).get("round") == n:
+                update(jid, video={"state": "failed"})
+
+
 # ---------- web ----------
 
 @asynccontextmanager
@@ -322,6 +421,8 @@ async def lifespan(app):
         for jid, state in c.execute("SELECT id, state FROM jobs").fetchall():
             if json.loads(state)["stage"] not in ("done", "failed"):
                 update(jid, stage="failed", error="The service restarted while this order was open. Please send it again.")
+            elif (json.loads(state).get("video") or {}).get("state") in ("waiting", "working"):
+                update(jid, video={"state": "failed"})
 
     def janitor():
         while True:
@@ -345,8 +446,8 @@ async def headers(request, call_next):
         size = request.headers.get("content-length")
         if not (size or "").isdigit():
             return JSONResponse({"detail": "Missing length."}, 411)
-        if int(size) > (MAX_BODY if request.url.path == "/api/orders" else MAX_WATCH_PHOTOS * MAX_FILE + 100_000 if request.url.path.endswith("/design") else 20_000):
-            return JSONResponse({"detail": "That upload is too large. The limit is 10 photos of 15 MB each."}, 413)
+        if int(size) > (MAX_BODY if request.url.path == "/api/orders" else MAX_PHOTOS * MAX_FILE + MAX_VIDEO + 100_000 if request.url.path.endswith("/photos") else MAX_WATCH_PHOTOS * MAX_FILE + 100_000 if request.url.path.endswith("/design") else 20_000):
+            return JSONResponse({"detail": "That upload is too large. The limit is 10 photos of 15 MB each, or a video of 100 MB."}, 413)
     r = await call_next(request)
     r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     r.headers["X-Content-Type-Options"] = "nosniff"
@@ -374,14 +475,26 @@ def number(form, name, lo, hi, scale=1.0):
     return x
 
 
-def keep_upload(up, path):
+def write_upload(up, path, most, too_large):
     with open(path, "wb") as f:
         n = 0
         while chunk := up.file.read(1 << 20):
             n += len(chunk)
-            if n > MAX_FILE:
-                raise HTTPException(413, "One of the photos is larger than 15 MB.")
+            if n > most:
+                raise HTTPException(413, too_large)
             f.write(chunk)
+    return path
+
+
+def keep_video(up, path):
+    write_upload(up, path, MAX_VIDEO, "The video is larger than 100 MB. A few seconds are enough.")
+    if not wrist_video.kind(path):
+        raise HTTPException(422, "That isn't a usable video. Send MP4, MOV or WebM.")
+    return path
+
+
+def keep_upload(up, path):
+    write_upload(up, path, MAX_FILE, "One of the photos is larger than 15 MB.")
     try:
         with Image.open(path) as im:
             ok = im.format in ("JPEG", "MPO", "PNG", "WEBP", "HEIF") and im.width * im.height <= MAX_PIXELS and min(im.size) >= 400
@@ -435,6 +548,8 @@ def status(jid: str):
     s = load_job(jid)
     if s["stage"] in ("preview", "design") and jid not in live:
         s = update(jid, stage="failed", error="This order was left open too long, so its photos were removed. Please send it again.")
+    s["can_film"] = s["stage"] == "done" and bool(s.get("sample")) and jid in live
+    s["can_add"] = s["stage"] == "preview" and s.get("uploads", 0) < UPLOADS_PER_ORDER and (bool(s.get("sample")) or len(s["photos"]) < MAX_PHOTOS)
     s["can_change"] = jid in live and s.get("tries", 0) < DESIGNS_PER_ORDER
     s.pop("watch_dir", None)
     return s
@@ -469,7 +584,7 @@ async def add_to_design(jid: str, request: Request):
         with lock:
             s = usable()
             live[jid] |= {"touched": time.time(), "done": False}
-            update(jid, stage="analysing", tries=s["tries"] + 1)
+            update(jid, stage="analysing", tries=s["tries"] + 1, video=None)
     except HTTPException:
         for p in paths:
             p.unlink(missing_ok=True)
@@ -530,6 +645,49 @@ def preview(jid: str, i: int, tilt: float = 0, shift: float = 0, twist: float = 
     return Response(b.getvalue(), media_type="image/jpeg")
 
 
+@app.post("/api/orders/{jid}/photos")
+async def add_photos(jid: str, request: Request):
+    """Wrist photos or a video, from the page where the watch is placed."""
+    def usable():
+        s = load_job(jid)
+        if s["stage"] != "preview" or jid not in live:
+            raise HTTPException(409, "Photos can't be added to this order any more.")
+        if s.get("adding"):
+            raise HTTPException(409, "Your last files are still being measured.")
+        if s.get("uploads", 0) >= UPLOADS_PER_ORDER:
+            raise HTTPException(429, "That's all the uploads for this order. Please start a new one.")
+        if not s.get("sample") and len(live[jid]["photos"]) >= MAX_PHOTOS:
+            raise HTTPException(422, f"This order already has {MAX_PHOTOS} photos.")
+        return s
+    usable()
+    form = await request.form(max_files=MAX_PHOTOS + 1, max_fields=2)
+    photos = [p for p in form.getlist("photos") if isinstance(p, UploadFile) and p.size]
+    films = [p for p in form.getlist("video") if isinstance(p, UploadFile) and p.size]
+    if not photos and not films or len(photos) > MAX_PHOTOS or len(films) > 1:
+        raise HTTPException(422, f"Add up to {MAX_PHOTOS} photos, or one video.")
+    folder, tag = JOBS / jid, secrets.token_hex(4)
+    paths = [folder / f"wrist{tag}{i}" for i in range(len(photos))]
+    film_path = folder / f"film{tag}" if films else None
+
+    def store():
+        for up, p in zip(photos, paths):
+            keep_upload(up, p)
+        if films:
+            keep_video(films[0], film_path)
+    try:
+        await run_in_threadpool(store)
+        with lock:
+            s = usable()
+            live[jid]["touched"] = time.time()
+            update(jid, adding=True, add_note="", uploads=s.get("uploads", 0) + 1)
+    except HTTPException:
+        for p in [*paths, *([film_path] if films else [])]:
+            p.unlink(missing_ok=True)
+        raise
+    analysing.submit(more_photos, jid, paths, film_path)
+    return {"ok": True}
+
+
 @app.post("/api/orders/{jid}/photos/{i}/use")
 def use_anyway(jid: str, i: int):
     _, (rgb, f, pose) = live_photo(jid, i)
@@ -565,6 +723,8 @@ async def start_render(jid: str, request: Request):
         s = load_job(jid)
         if s["stage"] != "preview" or jid not in live:
             raise HTTPException(409, "This order can't be rendered any more.")
+        if s.get("adding"):
+            raise HTTPException(409, "Your new photos are still being measured.")
         photos = live[jid]["photos"]
         if any(not 0 <= i < len(photos) or isinstance(photos[i][2], Exception) for i in moves):
             raise HTTPException(422, "One of the chosen photos can't be used.")
@@ -575,8 +735,8 @@ async def start_render(jid: str, request: Request):
                 raise HTTPException(422, f"On photo {i + 1} the watch is outside the picture. Move it back a little.")
         if not (Path(s["watch_dir"]) / "dial.png").exists():
             raise HTTPException(409, "There is no picture of this watch's dial yet.")
-        update(jid, stage="queued", chosen=len(chosen), images=[], moves=moves)
-    rendering.submit(render, jid, chosen)
+        update(jid, stage="queued", chosen=len(chosen), images=[], moves=moves, video=None)
+    draw(render, jid, chosen)
     return {"ok": True}
 
 
@@ -586,6 +746,36 @@ def image(jid: str, name: str, download: bool = False):
     if name not in s["images"]:
         raise HTTPException(404, "No such image.")
     return FileResponse(images_dir(jid, s) / name, media_type="image/jpeg", filename=f"fit-watch-{name}" if download else None)
+
+
+@app.post("/api/orders/{jid}/video")
+def start_video(jid: str):
+    with lock:
+        s = load_job(jid)
+        if (s.get("video") or {}).get("state") in ("waiting", "working", "ready"):
+            return {"ok": True}
+        if s["stage"] != "done" or not s.get("sample") or jid not in live:
+            raise HTTPException(409, "A video can't be made for this order any more.")
+        if filming._work_queue.qsize() >= MAX_VIDEOS:
+            raise HTTPException(503, "Several videos are already waiting. Please try again in a minute.")
+        photos = live[jid]["photos"]
+        i = min(VIDEO_PHOTO, len(photos) - 1)
+        photo, _, pose = photos[i]
+        if isinstance(pose, Exception):
+            raise HTTPException(409, "A video can't be made from this photo.")
+        pose = move(pose, *(s.get("moves") or {}).get(str(i), (0, 0, 0)))
+        live[jid]["touched"] = time.time()
+        update(jid, video={"state": "waiting"})
+        filming.submit(film, jid, s["round"], photo, pose)
+    return {"ok": True}
+
+
+@app.get("/api/orders/{jid}/wrist.mp4")
+def video(jid: str, download: bool = False):
+    s = load_job(jid)
+    if (s.get("video") or {}).get("state") != "ready":
+        raise HTTPException(404, "There is no video yet.")
+    return FileResponse(images_dir(jid, s) / "wrist.mp4", media_type="video/mp4", filename="fit-watch.mp4" if download else None)
 
 
 @app.get("/api/orders/{jid}/images.zip")

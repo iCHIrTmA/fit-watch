@@ -3,6 +3,7 @@
 Blender lives in a separate process that stays alive between orders. This process must never import bpy.
 """
 import multiprocessing as mp
+import os
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -63,6 +64,13 @@ def analyse(paths, circumference_mm=None, flat_mm=None, each=None, **kw):
 # ---------- rendering ----------
 
 def _worker_start():
+    server = os.getppid()
+
+    def watch():  # a stopped server would otherwise leave this process, and its memory, behind
+        while os.getppid() == server:
+            time.sleep(2)
+        os._exit(0)
+    threading.Thread(target=watch, daemon=True).start()
     import render_worker
     render_worker.warm()
 

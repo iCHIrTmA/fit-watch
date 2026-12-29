@@ -18,6 +18,7 @@ Built for the Fly.io Hack-mas hackathon. It is a prototype: the pictures are ren
 3. **Check the watch and the angle.** You see the 3D watch before anything is rendered. If it isn't right, add links, pictures, a
    YouTube video or details such as "green dial, 38 mm". The preview shows it on your wrist: drag it, or use the sliders to move, turn and rotate it.
 4. **Get 10 pictures**, a fit verdict, the spec sheet and a chat about the watch. You can still correct the watch and render again.
+5. **Make a video** (example wrist only): 3 seconds of the watch on a gently moving wrist, in about a minute.
 
 fit-watch never draws a blank watch. If it can't find the exact version, it shows the closest one and says so. If it finds no clear
 picture of the dial and hands, it asks you for a link or a picture.
@@ -32,6 +33,7 @@ picture of the dial and hands, it asks you for a link or a picture.
 | Wrist | MediaPipe and the arm's outline give the position, scale and angle on each photo | `wrist_pose.py`, `disc_roll.py` |
 | Light | The room's light is estimated from the photo | `lighting.py` |
 | Picture | Blender Cycles renders the watch and it is blended into the photo | `render_worker.py`, `composite.py` |
+| Video | 19 rendered angles, blended into a 3 second loop | `clip.py` |
 | Web app | FastAPI, SQLite and a page in plain JavaScript | `app.py`, `agent.py`, `static/` |
 
 Everything runs on one Fly.io Sprite, on the CPU. Claude (Anthropic) and Firecrawl are reached through Sprites connectors, so the
@@ -52,7 +54,7 @@ You need a Sprite with Anthropic and Firecrawl connectors, and Python 3.13 (Blen
 
 ```sh
 uv venv --python 3.13 ~/fitwatch-env && source ~/fitwatch-env/bin/activate
-uv pip install bpy opencv-contrib-python mediapipe numpy scipy fastapi uvicorn python-multipart pillow pillow-heif requests
+uv pip install bpy opencv-contrib-python mediapipe numpy scipy fastapi uvicorn python-multipart pillow pillow-heif requests imageio-ffmpeg
 python app.py                                                 # http://localhost:8080
 ```
 

@@ -148,3 +148,24 @@ h3 { font-size:16px; font-weight:600; margin:18px 0 8px }
 @keyframes mark { 0%,26% { opacity:0 } 34%,100% { opacity:1 } }
 @keyframes measure { 0%,34% { stroke-dashoffset:100 } 52%,100% { stroke-dashoffset:0 } }
 @keyframes tag { 0%,52% { opacity:0 } 60%,100% { opacity:1 } }
+#film { display:grid; grid-template-columns:1fr auto; gap:16px 24px; align-items:center; margin:0 0 24px; padding:18px 22px; background:var(--card); border:1px solid var(--line); border-radius:12px }
+#film h2, #film p { margin:0 } #film p { color:var(--soft) }
+#film progress { display:block; margin-top:10px }
+#film video { grid-column:1/-1; width:100%; max-width:480px; margin:auto; border-radius:8px; display:block }
+@media (max-width:560px) { #film { grid-template-columns:1fr } }
+#own-wrist { display:grid; grid-template-columns:minmax(0,1fr) minmax(220px,auto); gap:14px 28px; align-items:center; margin:0 0 24px; padding:18px 22px; background:var(--card); border:1px solid var(--line); border-radius:12px }
+#own-wrist.lead-card { border-color:var(--blue) }
+#own-wrist h2 { margin:0 } #own-note { margin:8px 0 0; color:var(--red) } #own-note:empty { display:none }
+.drop span { font-weight:600 } .drop.busy { color:var(--soft); border-style:solid; cursor:default }
+@media (max-width:560px) { #own-wrist { grid-template-columns:1fr } }
+/* loading watch: white dial and blued hands after the Credor Eichi II; the seconds hand glides round once a minute */
+.clock { display:block; flex:none; width:210px }
+.clock .marks { stroke:var(--blue); stroke-width:1.7; fill:none } .clock .blued { fill:var(--blue) }
+.clock .hour { --at:304deg; animation:turn 43200s linear infinite } .clock .minute { --at:48deg; animation:turn 3600s linear infinite }
+.clock .second { animation:turn 60s linear infinite }
+@keyframes turn { from { transform:rotate(var(--at,0deg)) } to { transform:rotate(calc(var(--at,0deg) + 360deg)) } }
+@media (prefers-reduced-motion:reduce) { .clock .second { animation-timing-function:steps(12) } }
+#wait { display:flex; align-items:center; gap:36px; margin-bottom:32px } #wait .lead { margin:0 }
+#design-wait { text-align:center } #design-wait .clock { width:130px; margin:auto } #design-wait p { margin:6px 0 0 }
+#film .clock { width:64px }
+@media (max-width:560px) { #wait { flex-direction:column; text-align:center; gap:16px } #wait h1 { margin-inline:auto } .clock { width:170px } #film .clock { display:none } }

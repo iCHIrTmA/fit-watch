@@ -89,9 +89,21 @@
   </section>
 
   <section id="wait" hidden aria-live="polite">
-    <h1 id="wait-title"></h1>
-    <p class="lead" id="wait-text"></p>
-    <progress id="bar" max="10"></progress>
+    <svg class="clock" viewBox="0 0 220 220" aria-hidden="true">
+      <defs>
+        <radialGradient id="ck-halo"><stop offset=".68" stop-color="#8fa3d4" stop-opacity="0"/><stop offset=".8" stop-color="#8795ae" stop-opacity=".5"/><stop offset=".87" stop-color="#a9b8d8" stop-opacity=".24"/><stop offset="1" stop-color="#b9c7ea" stop-opacity="0"/></radialGradient>
+        <radialGradient id="ck-dial"><stop offset=".72" stop-color="#fff"/><stop offset=".9" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+        <linearGradient id="ck-gleam" x1="0" y1="0" x2="1" y2="1"><stop offset=".05" stop-color="#fff"/><stop offset=".4" stop-color="#fff" stop-opacity="0"/><stop offset=".62" stop-color="#7f8ea8" stop-opacity="0"/><stop offset=".95" stop-color="#7f8ea8" stop-opacity=".55"/></linearGradient>
+      </defs>
+      <g transform="translate(110 110)">
+        <circle r="109" fill="url(#ck-halo)"/><circle r="87" fill="url(#ck-dial)"/><circle r="88" fill="none" stroke="url(#ck-gleam)" stroke-width="1.6"/>
+        <g class="marks"><path d="M0 -72V-49" transform="rotate(30)"/><path d="M0 -72V-49" transform="rotate(60)"/><path d="M0 -72V-49" transform="rotate(90)"/><path d="M0 -72V-49" transform="rotate(120)"/><path d="M0 -72V-49" transform="rotate(150)"/><path d="M0 -72V-49" transform="rotate(180)"/><path d="M0 -72V-49" transform="rotate(210)"/><path d="M0 -72V-49" transform="rotate(240)"/><path d="M0 -72V-49" transform="rotate(270)"/><path d="M0 -72V-49" transform="rotate(300)"/><path d="M0 -72V-49" transform="rotate(330)"/><path d="M-2.6 -72V-49M2.6 -72V-49"/></g>
+        <g class="blued"><g class="hour"><path d="M-3 0 L-2.6 -24 L0 -45 L2.6 -24 L3 0 Z"/></g><g class="minute"><path d="M-2.4 0 L-2.1 -40 L0 -70 L2.1 -40 L2.4 0 Z"/></g>
+          <g class="second"><path d="M-.55 0 L-.3 -74 H.3 L.55 0 L.9 19 H-.9 Z"/><path d="M-6.6 22.5 A7 7 0 1 0 6.6 22.5 A6.2 6.2 0 0 1 -6.6 22.5 Z"/></g><circle r="4.6"/></g>
+        <circle r="1.5" fill="#a9bdf0"/>
+      </g>
+    </svg>
+    <div><h1 id="wait-title"></h1><p class="lead" id="wait-text"></p></div>
   </section>
 
   <section id="need" hidden>
@@ -102,11 +114,15 @@
   <section id="check" hidden>
     <h1>Is this your watch?</h1>
     <div id="look">
-      <figure id="design"><img id="design-img" alt="" hidden><p id="design-wait">Drawing the watch…</p></figure>
+      <figure id="design"><img id="design-img" alt="" hidden><div id="design-wait"><p>Drawing the watch…</p></div></figure>
       <div id="look-side"><h2 id="design-name"></h2><ul id="design-notes"></ul></div>
     </div>
     <h1 id="disc-title">Does the watch sit right on your wrist?</h1>
     <p class="lead" id="disc-text">Drag the watch to move it, or use the sliders.</p>
+    <div id="own-wrist">
+      <div><h2 id="own-title"></h2><p class="help" id="own-help">The back of a bare left wrist, with part of the hand in view. For a video, film 3 to 10 seconds; I use its clearest stills.</p><p id="own-note" role="status"></p></div>
+      <label class="drop" id="own-drop"><input type="file" id="own-files" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/quicktime,video/webm" aria-describedby="own-help"><span id="own-label">Add photos or a video</span></label>
+    </div>
     <div id="previews"></div>
     <section class="bar" aria-labelledby="go-title">
       <div><h2 id="go-title">See it on your wrist</h2><p id="go-help" aria-live="polite"></p></div>
@@ -116,6 +132,12 @@
 
   <section id="result" hidden>
     <div class="head"><h1 id="result-title"></h1><a class="button" id="zip" download>Download all</a></div>
+    <div id="film" hidden>
+      <div><h2 id="film-title">See it move</h2><p id="film-text"></p><progress id="film-bar" max="19" aria-label="Video progress" hidden></progress></div>
+      <button type="button" id="film-go">Make a video</button>
+      <video id="film-video" muted loop playsinline controls hidden aria-label="The watch on a gently moving wrist"></video>
+      <a class="button" id="film-save" download hidden>Download video</a>
+    </div>
     <div id="gallery"></div>
   </section>
 

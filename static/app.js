@@ -90,34 +90,40 @@ async function poll() {
     const s = await api("/" + id);
     if (id !== job) return;
     show(s);
-    if (!["done", "failed"].includes(s.stage)) timer = setTimeout(poll, s.stage === "design" || (s.stage === "preview" && s.design_ready === s.design) ? 60000 : 1200);
+    if (!["done", "failed"].includes(s.stage) || ["waiting", "working"].includes(s.video?.state)) timer = setTimeout(poll, s.adding ? 1200 : s.stage === "design" || (s.stage === "preview" && s.design_ready === s.design) ? 60000 : 1200);
   } catch (x) {
     if (x.status === 404) { say(x.message); job = ""; history.replaceState(null, "", "/"); view("order", 0); }
     else timer = setTimeout(poll, 4000);
   }
 }
-function waiting(title, text, value, max, step) {
+function waiting(title, text, step) {
   view("wait", step);
   $("wait-title").textContent = title; $("wait-text").textContent = text;
-  value == null ? $("bar").removeAttribute("value") : ($("bar").value = value);
-  $("bar").max = max || 10;
 }
+const clock = document.querySelector(".clock");  // the same little watch wherever something is being made
+const clockCopy = n => {  // with its own gradients: those of a hidden drawing don't show
+  const c = clock.cloneNode(true);
+  for (const g of c.querySelectorAll("defs > *")) { for (const k of ["fill", "stroke"]) c.querySelector(`[${k}="url(#${g.id})"]`)?.setAttribute(k, `url(#${g.id}${n})`); g.id += n; }
+  return c;
+};
+$("design-wait").prepend(clockCopy(2)); $("film-go").after(clockCopy(3));
 function show(s) {
   if (s.spec && s.fit) panel(s);
   more(s);
   if (s.stage === "analysing") waiting(s.spec ? `Found the ${s.spec.brand || ""} ${s.spec.reference || s.spec.model || "watch"}` : "Looking up the watch",
-    (s.sample ? `Reading the specs and scaling an example wrist to ${s.average ? "an average" : "your"} size.` : "Reading the specs and measuring your photos.") + " This can take a minute for a watch I haven't seen before.", null, 10, 1);
+    (s.sample ? `Reading the specs and scaling an example wrist to ${s.average ? "an average" : "your"} size.` : "Reading the specs and measuring your photos.") + " This can take a minute for a watch I haven't seen before.", 1);
   else if (s.stage === "design") { $("need-text").textContent = `${s.need || ""} Send a link or a picture of the watch and I'll carry on from there. ${s.sample ? s.average ? "" : "Your wrist size is kept." : "Your wrist photos are kept."}`; view("need", 1); }
   else if (s.stage === "preview") {
-    const key = `${job}/${s.design}`;
+    const key = `${job}/${s.design}/${s.photo_set || 0}`;
     if (shown !== key) { shown = key; previews(s); } else redraw(s);
-    design(s); view("check", 1);
+    design(s); ownWrist(s); view("check", 1);
   }
-  else if (s.stage === "queued") waiting("Next in line", "Another order is rendering. Yours starts right after.", null, 10, 2);
+  else if (s.stage === "queued") waiting("Next in line", "Another order is rendering. Yours starts right after.", 2);
   else if (s.stage === "rendering") {
-    waiting(`Rendering, ${s.images.length} of 10`, "Each photo takes about 6 seconds.", s.images.length, 10, 2);
+    waiting(`Rendering, ${s.images.length} of 10`, "Each photo takes about 6 seconds.", 2);
+    $("film").hidden = true;
     if (s.images.length) { gallery(s); $("result").hidden = false; $("wait").hidden = false; }
-  } else if (s.stage === "done") { gallery(s); view("result", 3); }
+  } else if (s.stage === "done") { gallery(s); film(s); view("result", 3); }
   else { say(s.error); view("order", 0); $("panel").hidden = true; document.querySelector("main").classList.remove("split"); job = ""; history.replaceState(null, "", "/"); }
 }
 
@@ -150,11 +156,14 @@ $("more").onsubmit = async e => {
 };
 
 // ---- previews ----
+let kept = null;  // the placing done so far, for when the page is drawn again after a change
 let redraw = () => {};  // loads the previews again, once the drawn watch is ready to replace the plain disc
 const MOVES = [  // name, from, to, ends
   ["Along the arm", -70, 40, "Elbow", "Hand"], ["Around the wrist", -45, 45, "Thumb side", "Little finger side"], ["Rotate", -25, 25, "Clockwise", "Counter-clockwise"]];
 function previews(s) {
-  const moves = {}, id = job, loads = [];
+  const old = kept && kept.id === job && kept.sample === s.sample ? kept : null;  // the visitor's own photos replace the example ones
+  const moves = {}, places = [], id = job, loads = [];
+  kept = { id, sample: s.sample, moves, places };
   let drawn = s.design_ready === s.design;
   $("go-title").textContent = s.sample ? s.average ? "See it on a wrist" : "See it at your size" : "See it on your wrist";
   $("disc-title").textContent = s.sample ? "Place the watch on the example wrist" : "Does the watch sit right on your wrist?";
@@ -162,12 +171,12 @@ function previews(s) {
     + "Drag the watch to move it, or use the sliders. Your pictures are rendered with the watch in this place.";
   const count = () => {
     const n = Object.keys(moves).length;
-    $("go").disabled = !n;
+    $("go").disabled = !n || adding;
     $("go-help").textContent = n ? `10 pictures ${s.sample ? "on the example wrist" : `from ${n} photo${n > 1 ? "s" : ""}`}, in about ${Math.max(10, n * 6 + 5)} seconds` : "Choose at least one photo first";
   };
   const card = i => {
-    const p = s.photos[i], start = s.moves?.[i] || [0, 0, 0], name = s.sample ? "picture" : "photo";
-    const url = ([tilt, shift, twist]) => `/api/orders/${id}/preview/${i}.jpg?tilt=${tilt}&shift=${shift}&twist=${twist}&v=${s.design}${drawn ? "d" : ""}`;
+    const p = s.photos[i], start = old?.places[i] || s.moves?.[i] || [0, 0, 0], chosen = !old?.places[i] || i in old.moves, name = s.sample ? "picture" : "photo";
+    const url = ([tilt, shift, twist]) => `/api/orders/${id}/preview/${i}.jpg?tilt=${tilt}&shift=${shift}&twist=${twist}&v=${s.design}.${s.photo_set || 0}${drawn ? "d" : ""}`;
     const img = el("img", { src: url(start), alt: `Preview of the watch on ${name} ${i + 1}`, draggable: false }), body = el("div", { className: "body" });
     const stage = el("div", { className: "stage" }, img), box = el("article", { className: "shot" }, stage, body);
     if (!p.ok) {
@@ -181,7 +190,8 @@ function previews(s) {
       return box;
     }
     let want = [...start];  // [around, along, rotate], as the server takes them
-    moves[i] = want;
+    places[i] = want;
+    if (chosen) moves[i] = want;
     // one request at a time, always ending on the latest position
     let busy = false, have = url(want);
     const load = () => {
@@ -211,14 +221,13 @@ function previews(s) {
     const set = (k, v) => {
       const [, min, max] = MOVES[order.indexOf(k)];
       want = want.map((x, n) => n === k ? Math.round(Math.min(max, Math.max(min, v))) : x);
+      places[i] = want;
       if (use.checked) moves[i] = want;
       place(); load();
     };
     const reset = el("button", { type: "button", className: "reset", textContent: "Reset", ariaLabel: `Put the watch back, ${name} ${i + 1}`, onclick: () => [0, 1, 2].forEach(k => set(k, 0)) });
-    const use = el("input", { type: "checkbox", checked: true, onchange: () => {
-      use.checked ? moves[i] = want : delete moves[i];
-      sliders.forEach(x => { x.input.disabled = !use.checked; }); box.classList.toggle("off", !use.checked); count();
-    } });
+    const use = el("input", { type: "checkbox", checked: chosen, onchange: () => { use.checked ? moves[i] = want : delete moves[i]; dim(); count(); } });
+    const dim = () => { sliders.forEach(x => { x.input.disabled = !use.checked; }); box.classList.toggle("off", !use.checked); };
     let from = null;
     grip.onpointerdown = e => { if (!use.checked) return; e.preventDefault(); grip.setPointerCapture(e.pointerId); from = [e.clientX, e.clientY, ...want]; };
     grip.onpointermove = e => {
@@ -230,18 +239,53 @@ function previews(s) {
     stage.append(grip);
     if (p.forced) body.append(el("p", { className: "help", textContent: "The angle is a guess for this photo, so check the watch." }));
     body.append(el("div", { className: "pick" }, el("label", {}, use, `Use ${name} ${i + 1}`), reset), ...sliders.map(x => x.row));
-    place();
+    place(); dim();
     return box;
   };
   $("previews").replaceChildren(...s.photos.map((_, i) => card(i)));
   count();
+  recount = count;
   redraw = now => { const ready = now.design_ready === now.design; if (ready !== drawn) { drawn = ready; loads.forEach(f => f()); } };
   $("go").onclick = async () => {
     $("go").disabled = true; say();
-    try { await post(`/${id}/render`, { moves }); waiting("Starting the render", "", null, 10, 2); poll(); }
+    try { await post(`/${id}/render`, { moves }); waiting("Starting the render", "", 2); poll(); }
     catch (x) { say(x.message); $("go").disabled = false; }
   };
 }
+
+// ---- own photos or a video, added on the check page ----
+let adding = false, recount = () => {};
+function ownWrist(s) {
+  $("own-title").textContent = s.sample ? "Use your own wrist instead" : "Add more of your wrist";
+  $("own-wrist").classList.toggle("lead-card", !!s.sample);
+  $("own-wrist").hidden = !s.can_add && !s.adding && !s.add_note;
+  $("own-drop").hidden = !s.can_add && !s.adding;
+  busyAdding(!!s.adding, "Measuring your wrist…");
+  $("own-note").textContent = s.adding ? "" : s.add_note || "";
+}
+function busyAdding(on, text) {
+  adding = on; $("own-files").disabled = on; $("own-drop").classList.toggle("busy", on);
+  $("own-label").textContent = on ? text : "Add photos or a video"; recount();
+}
+async function sendWrist(list) {
+  const all = [...list], isFilm = f => f.type.startsWith("video/") || /\.(mov|mp4|m4v|webm)$/i.test(f.name), films = all.filter(isFilm), pics = all.filter(f => !isFilm(f));
+  if (!all.length || adding) return;
+  if (films.length > 1) return say("Please add one video at a time.");
+  if (pics.length > 10) return say("Please add up to 10 photos.");
+  if (films.some(f => f.size > 100e6)) return say("The video is larger than 100 MB. A few seconds are enough.");
+  if (pics.some(f => f.size > 15e6)) return say("One of the photos is larger than 15 MB.");
+  const d = new FormData();
+  pics.forEach(f => d.append("photos", f, f.name)); films.forEach(f => d.append("video", f, f.name));
+  say(); $("own-note").textContent = ""; clearTimeout(timer); busyAdding(true, "Uploading…");
+  try { await api(`/${job}/photos`, { method: "POST", body: d }); }
+  catch (x) { say(x.message); busyAdding(false); }
+  poll();
+}
+$("own-files").onchange = e => { sendWrist(e.target.files); e.target.value = ""; };
+for (const t of ["dragover", "dragleave", "drop"]) $("own-drop").addEventListener(t, e => {
+  e.preventDefault(); $("own-drop").classList.toggle("over", t === "dragover");
+  if (t === "drop") sendWrist(e.dataTransfer.files);
+});
 
 // ---- pictures ----
 function gallery(s) {
@@ -259,6 +303,25 @@ function gallery(s) {
   $("result-title").textContent = s.stage === "done" ? s.sample ? `${s.images.length} pictures on an example wrist, at ${s.average ? "average" : "your"} size` : `Your ${s.images.length} pictures` : "Ready so far";
   $("zip").hidden = s.stage !== "done"; $("zip").href = `/api/orders/${job}/images.zip`;
 }
+// ---- video ----
+function film(s) {
+  const state = s.video?.state, ready = state === "ready", busy = state === "waiting" || state === "working", v = $("film-video"), src = `/api/orders/${job}/wrist.mp4?v=${s.round}`;
+  $("film").hidden = !(ready || busy || s.can_film);
+  $("film-text").textContent = ready ? "3 seconds, on the example wrist." : state === "waiting" ? "Waiting for its turn. New pictures go first."
+    : busy ? "Rendering the watch from every angle. You can keep looking at the pictures." : state === "failed" ? "The video didn't work this time. Please try again."
+    : "A 3 second video of the watch on a moving wrist. It takes about a minute.";
+  $("film-bar").hidden = $("film").querySelector(".clock").hidden = !busy;
+  state === "working" ? ($("film-bar").value = s.video.done) : $("film-bar").removeAttribute("value");
+  $("film-go").hidden = busy || ready; $("film-go").disabled = false;
+  v.hidden = $("film-save").hidden = !ready;
+  if (!ready) { v.removeAttribute("src"); return; }
+  $("film-save").href = src + "&download=true";
+  if (v.getAttribute("src") !== src) { v.src = src; if (!matchMedia("(prefers-reduced-motion:reduce)").matches) v.play().catch(() => {}); }
+}
+$("film-go").onclick = async () => {
+  $("film-go").disabled = true; say();
+  try { await post(`/${job}/video`); poll(); } catch (x) { say(x.message); $("film-go").disabled = false; }
+};
 $("zoom").querySelector("button").onclick = () => $("zoom").close();
 $("zoom").onclick = e => { if (e.target === $("zoom")) $("zoom").close(); };
 
