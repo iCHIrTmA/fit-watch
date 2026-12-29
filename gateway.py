@@ -67,11 +67,16 @@ def search_images(query, limit=10):
 
 
 def scrape(url):
-    """1 credit. Returns {'markdown': ..., 'rawHtml': ..., 'metadata': ...}. The whole page: "main content only" drops
-    folded sections, which is where shops keep the technical data."""
-    d = _post("firecrawl", "/v2/scrape",
-              {"url": url, "formats": ["markdown", "rawHtml"], "onlyMainContent": False}, 60)
-    return d["data"]
+    """1 credit. Returns {'markdown': ..., 'rawHtml': ..., 'images': [...], 'screenshot': address, 'metadata': ...}. The whole page:
+    "main content only" drops folded sections, which is where shops keep the technical data."""
+    formats = ["markdown", "rawHtml", "images"]
+    shot = {"type": "screenshot", "fullPage": True, "viewport": {"width": 2560, "height": 1600}}
+    try:
+        return _post("firecrawl", "/v2/scrape", {"url": url, "formats": [*formats, shot], "onlyMainContent": False}, 75)["data"]
+    except GatewayError as e:
+        if " 402" in str(e):  # out of credit
+            raise
+        return _post("firecrawl", "/v2/scrape", {"url": url, "formats": formats, "onlyMainContent": False}, 60)["data"]
 
 
 if __name__ == "__main__":

@@ -350,6 +350,13 @@ for every job and show them in a debug panel.
 - Sizes a pasted page lacks are searched for on the web (`fill_gaps`) before anything is estimated or asked.
 - Some makers' servers (Omega, Hamilton) never answer the Sprite directly: after one timeout, stop trying.
 
+### Pictures from sites that refuse downloads (Dec 29)
+
+- Omega's and Hamilton's servers never send their pictures to the Sprite, so the right photo was known but could not be fetched. The scrape now also returns a
+  full-page screenshot (same 1 credit). `pictures_on` lets Claude point at the watch photos on it and cuts them out (`<page>#photo1`). Order: the page's
+  pictures, then its screenshot, then image search.
+- `linked_images` collects every picture address in the page's code (lazy-loaded galleries too); the ten best are tried.
+
 ## 10. Safeguards (public demo)
 
 Per-IP rate limit (10 orders/hour), daily global cap, Sprite spend limit,
