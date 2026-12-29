@@ -1,12 +1,10 @@
 """How a watch will wear on a wrist: plain arithmetic on the spec and the wrist measurements, no model calls."""
-from wrist_pose import FLAT_RATIO
-
-ADULT_AVERAGE = 170.0  # mm
+from wrist_pose import AVERAGE, FLAT_RATIO
 
 
 def assess(spec, circumference_mm=None, flat_mm=None):
     """Returns {"headline", "points", "numbers"}; every sentence can be shown to the visitor."""
-    flat = flat_mm or FLAT_RATIO * (circumference_mm or ADULT_AVERAGE)
+    flat = flat_mm or FLAT_RATIO * (circumference_mm or AVERAGE)
     measured = "flat width" if flat_mm else "circumference" if circumference_mm else None
     d, l2l, thick, lug = (spec[k] for k in ("case_diameter_mm", "lug_to_lug_mm", "thickness_mm", "lug_width_mm"))
     ratio = l2l / flat
@@ -37,7 +35,7 @@ def assess(spec, circumference_mm=None, flat_mm=None):
     points.append(f"The {lug:g} mm strap on a {d:g} mm case looks " +
                   ("wide and sturdy." if share > .53 else "slim against the case." if share < .47 else "balanced."))
     if not measured:
-        points.append("You gave no wrist size, so this assumes an average 17 cm wrist. Add yours for a real answer.")
+        points.append(f"You gave no wrist size, so this uses an average man's wrist, {AVERAGE / 25.4:.0f} inches ({AVERAGE / 10:.1f} cm) around. Add yours for a real answer.")
     named = {"case_diameter_mm": "case diameter", "lug_to_lug_mm": "lug to lug", "thickness_mm": "thickness", "lug_width_mm": "strap width"}
     guessed = [named[e] for e in est if e in named]
     if guessed:

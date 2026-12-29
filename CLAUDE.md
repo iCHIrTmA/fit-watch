@@ -185,6 +185,16 @@ Scale these: radii by diameter/40.2, heights by thickness/12.1, lug length by L2
 - Timings: new lookup 4–14 s, cached 0 s; studio render 1200², 96 samples = 28.9 s;
   700², 48 samples = 6.6 s.
 
+### Orders without wrist photos or size (Dec 29)
+
+Only the watch is required. No measurement typed in: `wrist_pose.AVERAGE` = 177 mm around, 56 mm across (order has `average: true`, and the
+fit verdict says so). That is the mean of the 1,432 white men aged 25-40 in ANSUR II (US Army 2012; mean 176.7, median 177, SD 8.9). The 56 mm
+is FLAT_RATIO x 177; NHANES III has 58-59 mm for white men in their 20s and 30s, but across the wrist bones, not where a watch sits.
+The page defaults to inches (both boxes; cm and mm when switched), so the placeholders in `static/` say 7 in and 2.2 in. Without photos the app uses
+`data/samples/*.jpg` (two of the user's own photos, used with their permission, git-ignored) as an example wrist. They go through the normal
+pose code with the visitor's measurements, so the watch comes out at the right size. The order has `sample: true` and the page
+says it is an example wrist. If the folder is empty, the app asks for a photo.
+
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
 Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.
@@ -203,7 +213,7 @@ Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per p
 - **Scale**: wrist flat width (mm) vs. measured silhouette width (px) at the watch position.
   Width from measurements: use the flat width if given; else ≈ 0.31–0.32 × circumference
   (178 mm → ~56 mm). No measurements → estimate from hand landmarks (knuckle span 5–17 ≈
-  80 mm adult average) and default circumference 17 cm.
+  80 mm adult average) and default circumference 17 cm (now 17.7, see below).
 - **Orientation**: Z (dial normal) = outward normal of the dorsal wrist surface (from the
   hand-plane normal blended with the silhouette geometry), X = forearm axis toward the hand
   projected into that plane, Y = Z × X. Validate on the user's coin photos (`data/test/`):

@@ -41,10 +41,34 @@ for (const t of ["dragover", "dragleave", "drop"]) $("drop").addEventListener(t,
   e.preventDefault(); $("drop").classList.toggle("over", t === "dragover");
   if (t === "drop") addFiles(e.dataTransfer.files);
 });
+// the drawings show the visitor's own numbers, and play again when they come into view or into use
+const inches = () => $("unit").value === "in";
+const tags = () => {
+  const [around, across, unit] = inches() ? ["7", "2.2", "in"] : ["17.7", "56", "mm"];  // the average the server uses when nothing is typed in
+  $("circ").placeholder = around; $("flat").placeholder = across; $("flat-unit").textContent = unit;
+  $("circ-tag").textContent = `${$("circ").value.trim().slice(0, 6) || around} ${$("unit").value}`;
+  $("flat-tag").textContent = `${$("flat").value.trim().slice(0, 6) || across} ${unit}`;
+};
+$("circ").oninput = $("flat").oninput = tags;
+$("unit").onchange = () => {  // numbers already typed in keep their size
+  for (const [box, k, digits] of [[$("circ"), 2.54, 1], [$("flat"), 25.4, 0]]) {
+    const v = box.value.trim().replace(",", "."), part = v.match(/^(?:(\d+)[ -]+)?(\d+)\/(\d+)$/);  // 7 1/4
+    const x = part ? +(part[1] || 0) + part[2] / part[3] : Number(v);
+    if (x && isFinite(x)) box.value = +(inches() ? x / k : x * k).toFixed(inches() ? 2 : digits);
+  }
+  tags();
+};
+tags();
+const replay = card => card.getAnimations({ subtree: true }).forEach(a => { a.currentTime = 0; a.play(); });
+const seen = new IntersectionObserver(list => list.forEach(e => e.isIntersecting && replay(e.target)), { threshold: .5 });
+for (const card of document.querySelectorAll(".size")) {
+  seen.observe(card);
+  card.addEventListener("pointerenter", () => replay(card));
+  card.addEventListener("focusin", e => card.contains(e.relatedTarget) || replay(card));
+}
 $("form").onsubmit = async e => {
   e.preventDefault();
   if (!$("watch").value.trim()) { say("Tell us which watch."); return $("watch").focus(); }
-  if (!files.length) return say("Add at least one photo of your wrist.");
   const d = new FormData($("form"));
   files.forEach(f => d.append("photos", f, f.name));
   [...$("own").files].slice(0, 5).forEach(f => d.append("watch_photos", f, f.name));
@@ -82,8 +106,8 @@ function show(s) {
   if (s.spec && s.fit) panel(s);
   more(s);
   if (s.stage === "analysing") waiting(s.spec ? `Found the ${s.spec.brand || ""} ${s.spec.reference || s.spec.model || "watch"}` : "Looking up the watch",
-    "Reading the specs and measuring your photos. This can take a minute for a watch I haven't seen before.", null, 10, 1);
-  else if (s.stage === "design") { $("need-text").textContent = `${s.need || ""} Send a link or a picture of the watch and I'll carry on from there. Your wrist photos are kept.`; view("need", 1); }
+    (s.sample ? `Reading the specs and scaling an example wrist to ${s.average ? "an average" : "your"} size.` : "Reading the specs and measuring your photos.") + " This can take a minute for a watch I haven't seen before.", null, 10, 1);
+  else if (s.stage === "design") { $("need-text").textContent = `${s.need || ""} Send a link or a picture of the watch and I'll carry on from there. ${s.sample ? s.average ? "" : "Your wrist size is kept." : "Your wrist photos are kept."}`; view("need", 1); }
   else if (s.stage === "preview") {
     const key = `${job}/${s.design}`;
     if (shown !== key) { shown = key; previews(s); }
@@ -128,10 +152,14 @@ $("more").onsubmit = async e => {
 // ---- previews ----
 function previews(s) {
   const tilts = {}, id = job;
+  $("go-title").textContent = s.sample ? s.average ? "See it on a wrist" : "See it at your size" : "See it on your wrist";
+  $("disc-title").textContent = s.sample ? `An example wrist, at ${s.average ? "average" : "your"} size` : "Does the disc lie flat on your wrist?";
+  $("disc-text").textContent = s.sample ? `You added no photos, so this is someone else's arm, scaled to ${s.average ? "an average man's wrist, 7 inches (17.7 cm) around" : "your measurements"}. The grey disc is the size of the watch.`
+    : "The grey disc is the size of the watch. If it looks tipped, move the slider until it rests on the skin like a coin would.";
   const count = () => {
     const n = Object.keys(tilts).length;
     $("go").disabled = !n;
-    $("go-help").textContent = n ? `${n} photo${n > 1 ? "s" : ""}, about ${Math.max(10, n * 6 + 5)} seconds` : "Choose at least one photo";
+    $("go-help").textContent = n ? `10 pictures ${s.sample ? "on the example wrist" : `from ${n} photo${n > 1 ? "s" : ""}`}, in about ${Math.max(10, n * 6 + 5)} seconds` : "Choose at least one photo first";
   };
   const card = i => {
     const p = s.photos[i], img = el("img", { src: `/api/orders/${id}/preview/${i}.jpg?tilt=${s.tilts?.[i] ?? 0}&v=${s.design}`, alt: `Photo ${i + 1}` }), body = el("div", { className: "body" });
@@ -147,6 +175,7 @@ function previews(s) {
       return box;
     }
     tilts[i] = s.tilts?.[i] ?? 0;
+    if (s.sample) { img.alt = `Example wrist ${i + 1}`; body.remove(); return box; }
     // one request at a time, always ending on the latest slider position
     let busy = false, want = tilts[i], have = want;
     const load = () => {
@@ -182,14 +211,14 @@ function gallery(s) {
   if (g.dataset.job !== key) { g.replaceChildren(); g.dataset.job = key; }
   const have = new Set([...g.children].map(b => b.dataset.name));
   for (const n of s.images) if (!have.has(n)) {
-    const alt = `Picture ${parseInt(n)}: the watch on your wrist`;
+    const alt = `Picture ${parseInt(n)}: the watch on ${s.sample ? "an example" : "your"} wrist`;
     const b = el("button", { type: "button", onclick: () => {
       const z = $("zoom"); z.querySelector("img").src = base + n + v; z.querySelector("img").alt = alt;
       z.querySelector("a").href = base + n + v + "&download=true"; z.showModal();
     } }, el("img", { src: base + n + v, alt }));
     b.dataset.name = n; g.append(b);
   }
-  $("result-title").textContent = s.stage === "done" ? `Your ${s.images.length} pictures` : "Ready so far";
+  $("result-title").textContent = s.stage === "done" ? s.sample ? `${s.images.length} pictures on an example wrist, at ${s.average ? "average" : "your"} size` : `Your ${s.images.length} pictures` : "Ready so far";
   $("zip").hidden = s.stage !== "done"; $("zip").href = `/api/orders/${job}/images.zip`;
 }
 $("zoom").querySelector("button").onclick = () => $("zoom").close();

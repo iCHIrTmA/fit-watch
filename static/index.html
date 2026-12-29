@@ -17,7 +17,7 @@
 
   <section id="order">
     <h1>See the watch on your wrist before you buy it</h1>
-    <p class="lead">Name a watch and add photos of your wrist. You get 10 pictures of it at true size, and a straight answer on how it fits.</p>
+    <p class="lead">Name a watch. Add photos of your wrist, its size, or both to make it yours. You get 10 pictures at true size, and a straight answer on how it fits.</p>
     <form id="form" novalidate>
       <div class="field">
         <label for="watch">Which watch?</label>
@@ -25,8 +25,10 @@
         <p class="help" id="watch-help">The brand and reference number, a product or YouTube link, or the specs pasted in. Round watches only for now.</p>
       </div>
 
-      <div class="field">
-        <span class="label" id="photos-label">Photos of your wrist</span>
+      <fieldset class="field" id="wrist">
+        <legend>Your wrist</legend>
+        <p class="help">Optional, but it makes the answer yours. Photos, measurements, or best of all both.</p>
+        <h3 id="photos-label">Add photos <small>to see the watch on your own arm</small></h3>
         <div class="guide">
           <svg viewBox="0 0 300 170" role="img" aria-label="Drawing: a left forearm lying flat across the picture, back of the wrist facing the camera, with the hand partly visible on the right">
             <rect width="300" height="170" rx="8" fill="#dfe5ec"/>
@@ -45,23 +47,41 @@
         </div>
         <label class="drop" id="drop"><input type="file" id="photos" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif" aria-labelledby="photos-label"><span>Add 1 to 10 photos</span></label>
         <ul id="thumbs" class="thumbs" aria-label="Chosen photos"></ul>
-      </div>
+        <p class="or"><span>and / or</span></p>
 
-      <fieldset class="field">
-        <legend>Your wrist size <small>optional, but it makes the scale right</small></legend>
-        <div class="row">
-          <div><label for="circ">Around the wrist</label>
-            <span class="unit"><input id="circ" name="wrist_circumference" inputmode="decimal" autocomplete="off" placeholder="17.5"><select name="unit" aria-label="Unit"><option value="cm">cm</option><option value="in">in</option></select></span></div>
-          <div><label for="flat">Flat width across the top</label>
-            <span class="unit"><input id="flat" name="flat_width" inputmode="decimal" autocomplete="off" placeholder="56"><b>mm</b></span></div>
-        </div>
+      <h3 id="size-label">Type in your wrist size <small>one number is enough; left blank, I use an average man's wrist</small></h3>
+      <div class="sizes" role="group" aria-labelledby="size-label">
+          <div class="size">
+            <svg class="how" viewBox="0 0 400 170" role="img" aria-label="Animation: a tape measure goes once around the wrist, just behind the wrist bone, and meets itself">
+              <g class="arm"><path d="M-6 44 C50 50 105 57 150 58 C172 57 186 45 208 44 L238 46 L240 120 L206 122 C188 122 172 112 150 112 C105 113 50 120 -6 126 Z"/><path class="finger" d="M232 56 L284 51 M236 75 L291 74 M234 94 L286 96 M228 111 L270 117 M196 110 L232 141"/><path class="crease" d="M243 65 L282 63 M243 85 L284 85 M240 104 L272 107"/></g>
+              <path class="tape back" pathLength="100" d="M150 113 A13 28 0 0 1 150 57"/><path class="tape front" pathLength="100" d="M150 57 A13 28 0 0 1 150 113"/>
+              <rect class="skin" x="318" y="62" width="64" height="46" rx="22"/><rect class="tape ring" pathLength="100" x="314" y="58" width="72" height="54" rx="26"/><text class="cap" x="350" y="152">seen end-on</text>
+              <g class="tag"><rect x="104" y="10" width="92" height="30" rx="15"/><text id="circ-tag" x="150" y="31">7 in</text></g>
+            </svg>
+            <label for="circ">Around the wrist</label>
+            <p class="help" id="circ-help">Wrap a tape or a piece of string once around, where a watch would sit.</p>
+            <span class="unit"><input id="circ" name="wrist_circumference" inputmode="decimal" autocomplete="off" placeholder="7" aria-describedby="circ-help"><select id="unit" name="unit" aria-label="Unit"><option value="in">in</option><option value="cm">cm</option></select></span>
+          </div>
+          <div class="size">
+            <svg class="how" viewBox="0 0 400 170" role="img" aria-label="Animation: a ruler lies straight across the back of the wrist and is read from one edge to the other">
+              <g class="arm"><path d="M-6 44 C50 50 105 57 150 58 C172 57 186 45 208 44 L238 46 L240 120 L206 122 C188 122 172 112 150 112 C105 113 50 120 -6 126 Z"/><path class="finger" d="M232 56 L284 51 M236 75 L291 74 M234 94 L286 96 M228 111 L270 117 M196 110 L232 141"/><path class="crease" d="M243 65 L282 63 M243 85 L284 85 M240 104 L272 107"/></g>
+              <g class="ruler"><rect x="112" y="46" width="24" height="84" rx="3"/><path d="M136 58 h-11 M136 67 h-6 M136 76 h-6 M136 85 h-11 M136 94 h-6 M136 103 h-6 M136 112 h-11"/></g>
+              <path class="span" pathLength="100" d="M152 58 V112"/><path class="ends-mark" d="M143 58 H161 M143 112 H161"/>
+              <rect class="skin" x="318" y="66" width="64" height="46" rx="22"/><path class="ends-mark" d="M318 46 V84 M382 46 V84"/><path class="span" pathLength="100" d="M318 54 H382"/><text class="cap" x="350" y="152">seen end-on</text>
+              <g class="tag"><rect x="104" y="10" width="92" height="30" rx="15"/><text id="flat-tag" x="150" y="31">2.2 in</text></g>
+            </svg>
+            <label for="flat">Width across the top</label>
+            <p class="help" id="flat-help">Lay a ruler straight across the back of the wrist, edge to edge. Don't follow the curve.</p>
+            <span class="unit"><input id="flat" name="flat_width" inputmode="decimal" autocomplete="off" placeholder="2.2" aria-describedby="flat-help"><b id="flat-unit">in</b></span>
+          </div>
+      </div>
       </fieldset>
 
-      <div class="field">
-        <label for="own">Pictures of the watch <small>optional, up to 5</small></label>
-        <p class="help">Useful for a rare or customised watch. Take them straight at the dial, without glare.</p>
+      <details class="field">
+        <summary>Add pictures of the watch <small>optional, for a rare or customised one</small></summary>
+        <label class="help" for="own">Up to 5, taken straight at the dial, without glare.</label>
         <input type="file" id="own" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif">
-      </div>
+      </details>
 
       <button class="primary" id="send">Continue to preview</button>
       <p class="help">Your uploaded files are deleted once they're measured. A working copy stays in memory for about an hour so you can still correct the watch. The finished pictures are deleted after 24 hours.</p>
@@ -85,10 +105,13 @@
       <figure id="design"><img id="design-img" alt="" hidden><p id="design-wait">Drawing the watch…</p></figure>
       <div id="look-side"><h2 id="design-name"></h2><ul id="design-notes"></ul></div>
     </div>
-    <h1>Does the disc lie flat on your wrist?</h1>
-    <p class="lead">The grey disc is the size of the watch. If it looks tipped, move the slider until it rests on the skin like a coin would.</p>
+    <h1 id="disc-title">Does the disc lie flat on your wrist?</h1>
+    <p class="lead" id="disc-text">The grey disc is the size of the watch. If it looks tipped, move the slider until it rests on the skin like a coin would.</p>
     <div id="previews"></div>
-    <div class="bar"><button class="primary" id="go">Looks right, render</button><span class="help" id="go-help"></span></div>
+    <section class="bar" aria-labelledby="go-title">
+      <div><h2 id="go-title">See it on your wrist</h2><p id="go-help" aria-live="polite"></p></div>
+      <button id="go">Render my pictures</button>
+    </section>
   </section>
 
   <section id="result" hidden>

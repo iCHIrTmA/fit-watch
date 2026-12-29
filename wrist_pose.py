@@ -30,6 +30,7 @@ import gateway
 
 WORK = 1000          # long side used for analysis
 FLAT_RATIO = .315    # flat wrist width / circumference
+AVERAGE = 177.0      # mm around: mean of the 1,432 white men aged 25-40 in ANSUR II (US Army, 2012); 56 mm across by FLAT_RATIO
 SLOPE = 18.0         # deg the forearm falls away from a phone held by its owner (measured on 3 coin photos)
 EXPONENT, DEPTH_RATIO, SINK = 2.8, .74, .7  # section shape fitted to the 3 coin photos (one wrist)
 GUESSED_ROLL = 15.0  # when the landmarks can't tell and the visitor wants the photo used anyway
@@ -230,7 +231,7 @@ def section_curve(a, b, n=EXPONENT, m=720):
 def wrist_size(circumference_mm=None, flat_mm=None):
     """Half width, half depth (mm) and what they came from."""
     source = "flat width" if flat_mm else "circumference" if circumference_mm else "adult average"
-    a = (flat_mm or FLAT_RATIO * (circumference_mm or 170)) / 2 - EDGE_LOSS
+    a = (flat_mm or FLAT_RATIO * (circumference_mm or AVERAGE)) / 2 - EDGE_LOSS
     return a, DEPTH_RATIO * a, source
 
 
