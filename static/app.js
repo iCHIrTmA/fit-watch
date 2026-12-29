@@ -48,6 +48,7 @@ const tags = () => {
   $("circ").placeholder = around; $("flat").placeholder = across; $("flat-unit").textContent = unit;
   $("circ-tag").textContent = `${$("circ").value.trim().slice(0, 6) || around} ${$("unit").value}`;
   $("flat-tag").textContent = `${$("flat").value.trim().slice(0, 6) || across} ${unit}`;
+  $("size-now").textContent = [$("circ").value.trim() && `${$("circ-tag").textContent} around`, $("flat").value.trim() && `${$("flat-tag").textContent} across`].filter(Boolean).join(", ");
 };
 $("circ").oninput = $("flat").oninput = tags;
 $("unit").onchange = () => {  // numbers already typed in keep their size
