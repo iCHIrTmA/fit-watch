@@ -14,7 +14,7 @@ const post = (path, body = {}) => api(path, { method: "POST", headers: { "Conten
 const say = m => { $("alert").textContent = m || ""; $("alert").hidden = !m; if (m) $("alert").scrollIntoView({ block: "center" }); };
 
 function view(name, step) {
-  for (const s of ["order", "wait", "check", "result"]) $(s).hidden = s !== name;
+  for (const s of ["order", "wait", "need", "check", "result"]) $(s).hidden = s !== name;
   [...$("steps").children].forEach((li, i) => i === step ? li.setAttribute("aria-current", "step") : li.removeAttribute("aria-current"));
 }
 
@@ -47,7 +47,7 @@ $("form").onsubmit = async e => {
   if (!files.length) return say("Add at least one photo of your wrist.");
   const d = new FormData($("form"));
   files.forEach(f => d.append("photos", f, f.name));
-  [...$("own").files].slice(0, 3).forEach(f => d.append("watch_photos", f, f.name));
+  [...$("own").files].slice(0, 5).forEach(f => d.append("watch_photos", f, f.name));
   say(); $("send").disabled = true; $("send").textContent = "Uploading…";
   try {
     job = (await api("", { method: "POST", body: d })).id;
@@ -66,7 +66,7 @@ async function poll() {
     const s = await api("/" + id);
     if (id !== job) return;
     show(s);
-    if (!["done", "failed"].includes(s.stage)) timer = setTimeout(poll, s.stage === "preview" ? 60000 : 1200);
+    if (!["done", "failed"].includes(s.stage)) timer = setTimeout(poll, s.stage === "design" || (s.stage === "preview" && s.design_ready === s.design) ? 60000 : 1200);
   } catch (x) {
     if (x.status === 404) { say(x.message); job = ""; history.replaceState(null, "", "/"); view("order", 0); }
     else timer = setTimeout(poll, 4000);
@@ -80,9 +80,15 @@ function waiting(title, text, value, max, step) {
 }
 function show(s) {
   if (s.spec && s.fit) panel(s);
+  more(s);
   if (s.stage === "analysing") waiting(s.spec ? `Found the ${s.spec.brand || ""} ${s.spec.reference || s.spec.model || "watch"}` : "Looking up the watch",
-    "Reading the specs and measuring your photos. This takes up to half a minute for a watch we haven't seen before.", null, 10, 1);
-  else if (s.stage === "preview") { if (shown !== job) { shown = job; previews(s); } view("check", 1); }
+    "Reading the specs and measuring your photos. This can take a minute for a watch I haven't seen before.", null, 10, 1);
+  else if (s.stage === "design") { $("need-text").textContent = `${s.need || ""} Send a link or a picture of the watch and I'll carry on from there. Your wrist photos are kept.`; view("need", 1); }
+  else if (s.stage === "preview") {
+    const key = `${job}/${s.design}`;
+    if (shown !== key) { shown = key; previews(s); }
+    design(s); view("check", 1);
+  }
   else if (s.stage === "queued") waiting("Next in line", "Another order is rendering. Yours starts right after.", null, 10, 2);
   else if (s.stage === "rendering") {
     waiting(`Rendering, ${s.images.length} of 10`, "Each photo takes about 6 seconds.", s.images.length, 10, 2);
@@ -90,6 +96,34 @@ function show(s) {
   } else if (s.stage === "done") { gallery(s); view("result", 3); }
   else { say(s.error); view("order", 0); $("panel").hidden = true; document.querySelector("main").classList.remove("split"); job = ""; history.replaceState(null, "", "/"); }
 }
+
+// ---- what the watch looks like ----
+function design(s) {
+  const img = $("design-img"), p = s.spec, ready = s.design_ready === s.design, src = `/api/orders/${job}/design.png?v=${s.design}`;
+  $("design-name").textContent = [p.brand, p.model, p.reference].filter(Boolean).join(" ");
+  $("design-notes").replaceChildren(...(s.notes || []).map(t => el("li", { textContent: t })));
+  $("design-wait").hidden = ready; img.hidden = !ready;
+  if (ready && img.getAttribute("src") !== src) { img.src = src; img.alt = `3D model of the ${$("design-name").textContent}, seen from the front`; }
+}
+function more(s) {
+  const f = $("more"), home = { design: "need", preview: "look-side", done: "result" }[s.stage];
+  f.hidden = !home || !s.can_change;
+  if (!home) return;
+  if (f.parentElement !== $(home)) $(home).append(f);
+  $("more-title").textContent = s.stage === "design" ? "Show me the watch" : "Something not right? Show me the watch";
+}
+$("more").onsubmit = async e => {
+  e.preventDefault();
+  const d = new FormData(), btn = $("more-send"), pics = [...$("more-files").files].slice(0, 5);
+  d.append("text", $("more-text").value.trim());
+  pics.forEach(f => d.append("watch_photos", f, f.name));
+  if (!d.get("text") && !pics.length) return say("Add a link, a picture or some details first.");
+  if (pics.some(f => f.size > 15e6)) return say("One of the pictures is larger than 15 MB.");
+  say(); btn.disabled = true; btn.textContent = "Sending…";
+  try { await api(`/${job}/design`, { method: "POST", body: d }); $("more").reset(); poll(); }
+  catch (x) { say(x.message); }
+  btn.disabled = false; btn.textContent = "Update the watch";
+};
 
 // ---- previews ----
 function previews(s) {
@@ -100,7 +134,7 @@ function previews(s) {
     $("go-help").textContent = n ? `${n} photo${n > 1 ? "s" : ""}, about ${Math.max(10, n * 6 + 5)} seconds` : "Choose at least one photo";
   };
   const card = i => {
-    const p = s.photos[i], img = el("img", { src: `/api/orders/${id}/preview/${i}.jpg`, alt: `Photo ${i + 1}` }), body = el("div", { className: "body" });
+    const p = s.photos[i], img = el("img", { src: `/api/orders/${id}/preview/${i}.jpg?tilt=${s.tilts?.[i] ?? 0}&v=${s.design}`, alt: `Photo ${i + 1}` }), body = el("div", { className: "body" });
     const box = el("article", { className: "shot" }, img, body);
     if (!p.ok) {
       box.classList.add("off");
@@ -112,17 +146,17 @@ function previews(s) {
       } }));
       return box;
     }
-    tilts[i] = 0;
+    tilts[i] = s.tilts?.[i] ?? 0;
     // one request at a time, always ending on the latest slider position
-    let busy = false, want = 0, have = 0;
+    let busy = false, want = tilts[i], have = want;
     const load = () => {
       if (busy || want === have) return;
       busy = true; have = want;
       const next = new Image();
       next.onload = next.onerror = () => { if (next.naturalWidth) img.src = next.src; busy = false; load(); };
-      next.src = `/api/orders/${id}/preview/${i}.jpg?tilt=${have}`;
+      next.src = `/api/orders/${id}/preview/${i}.jpg?tilt=${have}&v=${s.design}`;
     };
-    const slider = el("input", { type: "range", min: -45, max: 45, step: 3, value: 0, ariaLabel: `Tilt for photo ${i + 1}`,
+    const slider = el("input", { type: "range", min: -45, max: 45, step: 3, value: want, ariaLabel: `Tilt for photo ${i + 1}`,
       oninput: () => { want = +slider.value; if (use.checked) tilts[i] = want; load(); } });
     const use = el("input", { type: "checkbox", checked: true, onchange: () => {
       use.checked ? tilts[i] = +slider.value : delete tilts[i];
@@ -144,15 +178,15 @@ function previews(s) {
 
 // ---- pictures ----
 function gallery(s) {
-  const g = $("gallery"), base = `/api/orders/${job}/images/`;
-  if (g.dataset.job !== job) { g.replaceChildren(); g.dataset.job = job; }
+  const g = $("gallery"), base = `/api/orders/${job}/images/`, v = "?v=" + (s.round || 0), key = job + v;
+  if (g.dataset.job !== key) { g.replaceChildren(); g.dataset.job = key; }
   const have = new Set([...g.children].map(b => b.dataset.name));
   for (const n of s.images) if (!have.has(n)) {
     const alt = `Picture ${parseInt(n)}: the watch on your wrist`;
     const b = el("button", { type: "button", onclick: () => {
-      const z = $("zoom"); z.querySelector("img").src = base + n; z.querySelector("img").alt = alt;
-      z.querySelector("a").href = base + n + "?download=true"; z.showModal();
-    } }, el("img", { src: base + n, alt }));
+      const z = $("zoom"); z.querySelector("img").src = base + n + v; z.querySelector("img").alt = alt;
+      z.querySelector("a").href = base + n + v + "&download=true"; z.showModal();
+    } }, el("img", { src: base + n + v, alt }));
     b.dataset.name = n; g.append(b);
   }
   $("result-title").textContent = s.stage === "done" ? `Your ${s.images.length} pictures` : "Ready so far";

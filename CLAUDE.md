@@ -292,7 +292,17 @@ for every job and show them in a debug panel.
   analysis; Claude only says which numbered circle is the bezel and which is the dial (`measure_face`).
 - `spec["face"]` = dial ratio, bezel kind, pushers, crown; without it the SPB495 proportions apply. Printed bezels use
   `bezel.png`. Bracelets are always drawn as three-piece links. Hands stay printed in the dial unless blued.
-- No dial photo at all: the order stops and asks for one. New lookups and chat need Anthropic credit; cached watches don't.
+- New lookups and chat need Anthropic credit; cached watches don't.
+
+### Never a blank watch (Dec 29)
+
+- The dial centre was sometimes found beside the real one, which cut numbers off. `locate_centre` tries several starting circles.
+- `check_design`: Claude compares the cut-out dial with the photo (complete, hands visible, same watch). Unchecked dials are deleted and
+  `build_watch` raises without `dial.png`. Order of sources: visitor's pictures, exact version, closest version (`spec["design"]` = yours / exact / similar).
+- No design: the order waits in stage `design` with its wrist photos in memory, and the visitor adds links, details or pictures
+  (`POST /api/orders/<id>/design`, 6 per order, also after rendering, for about an hour). Results go to `model<n>/` in the order, never to the shared cache.
+- YouTube: title, description/transcript, cover and the three frames at `i.ytimg.com/vi/<id>/maxres1-3.jpg`. The video is not downloaded.
+- Without Firecrawl credit, links are read directly; searching by name is not possible. Without Anthropic, only cached watches work.
 
 ## 10. Safeguards (public demo)
 

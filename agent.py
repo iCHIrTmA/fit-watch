@@ -72,6 +72,11 @@ def _worker_render(*args):
     return render_worker.render(*args)
 
 
+def _worker_design(*args):
+    import render_worker
+    return render_worker.design(*args)
+
+
 class Renderer:
     """Owns the Blender process and replaces it if it dies."""
 
@@ -88,6 +93,16 @@ class Renderer:
 
     def submit(self, *args):
         return self.start().submit(_worker_render, *args)
+
+    def design(self, spec, watch_dir, png):
+        """Draw the design picture, once more with a fresh process if Blender died."""
+        for attempt in (1, 2):
+            try:
+                return self.start().submit(_worker_design, spec, str(watch_dir), str(png)).result(timeout=90)
+            except (BrokenProcessPool, TimeoutError):
+                self.reset()
+                if attempt == 2:
+                    raise
 
     def reset(self):
         with self.lock:

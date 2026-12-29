@@ -91,3 +91,14 @@ footer { color:var(--soft); font-size:14px; padding-block:20px 40px; border-top:
   header, main, footer { padding-inline:16px } main { padding-top:28px }
   #steps { gap:12px; font-size:13px } .guide { grid-template-columns:1fr } .guide svg { max-width:280px } #gallery { column-gap:8px } #gallery button { margin-bottom:8px }
 }
+#look { display:grid; grid-template-columns:minmax(0,360px) minmax(260px,1fr); gap:32px; margin:20px 0 48px; align-items:start }
+#design { margin:0; aspect-ratio:1; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#d9dadc; display:grid; place-items:center; color:var(--soft) }
+#design img { width:100%; display:block }
+#design-notes { margin:0 0 20px; padding-left:18px }
+#design-notes:empty { display:none }
+#more { max-width:560px }
+#more label { display:block; margin-top:14px }
+#more button { display:block; margin-top:18px }
+#result > #more { margin-top:32px; padding-top:24px; border-top:1px solid var(--line) }
+input[type=file]:not(.drop input) { display:block; margin-top:8px; max-width:100% }
+@media (max-width:1000px) { #look { grid-template-columns:minmax(0,1fr) } #design { max-width:420px } }

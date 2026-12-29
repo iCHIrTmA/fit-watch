@@ -15,7 +15,7 @@ from pathlib import Path
 import bpy  # must come first: it provides bmesh and mathutils
 import bmesh
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 CASE = [(0, 0), (13, 0), (15.5, .2), (16.8, .7), (17.3, 1.3), (17.5, 2.0), (17.6, 2.25), (18.4, 2.3), (18.6, 2.33),
         (19.3, 2.6), (19.8, 3.15), (20.05, 3.95), (20.15, 4.9), (20.12, 5.9), (20.0, 6.7), (19.75, 7.4), (19.55, 7.8),
@@ -188,6 +188,34 @@ def leather(color):
     return m.m
 
 
+def fabric(color):
+    """Woven nylon: ribs across the strap. Needs UVs in mm (u across, v along)."""
+    m = Mat("fabric", Base_Color=color, Roughness=.85, Specular_IOR_Level=.2, Sheen_Weight=.25)
+    uv, n = m.node("TexCoord"), None
+    for axis, scale, strength in (("Y", .42, .8), ("X", .62, .35)):  # wave period in mm = 0.314 / scale
+        w = m.node("TexWave", Scale=scale)
+        w.bands_direction = axis
+        m.link(uv.outputs["UV"], w.inputs["Vector"])
+        n = m.bump(w.outputs[1], strength, .16, n)
+    return m.m
+
+
+def finish_roughness(finish):
+    """(low, high) roughness of the case metal."""
+    f = (finish or "").lower()
+    if any(w in f for w in ("matt", "blast", "satin")):
+        return .32, .42
+    if "brush" in f and "polish" not in f:
+        return .20, .30
+    return .055, .11
+
+
+def linear(hex_color):
+    """#rrggbb -> scene colour."""
+    c = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    return tuple(x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c)
+
+
 def brushed(name, color):
     m = Mat(name, Base_Color=color, Metallic=1.0)
     m.link(m.ramp(m.noise(.5), .24, .34), m.b.inputs["Roughness"])
@@ -250,8 +278,9 @@ def strap_path(start_y, start_z, wrist, gap, end_deg=179.99, step=.35):
 
 def build_strap(spec, scale, wrist):
     st = spec.get("strap") or {}
-    color = pick(COLORS, st.get("color"), COLORS["black"])
-    body = leather(color)
+    color = linear(st["hex"]) if st.get("hex") else pick(COLORS, st.get("color"), COLORS["black"])
+    woven = any(w in (st.get("type") or "").lower() for w in ("fabric", "nylon", "nato", "canvas", "textile", "woven"))
+    body = fabric(color) if woven else leather(color)
     edge = Mat("strap_edge", Base_Color=tuple(c * .8 for c in color), Roughness=.28).m
     stitch = st.get("stitching")
     thread = None
@@ -259,13 +288,17 @@ def build_strap(spec, scale, wrist):
         c = (.2, .2, .2) if any(w in stitch.lower() for w in ("white", "grey", "gray")) else pick(COLORS, stitch, (.2,) * 3)
         thread = Mat("thread", Base_Color=c, Roughness=.7).m
     lug_w = spec["lug_width_mm"]
-    path, s = strap_path(scale["strap_y"], scale["strap_z"], wrist, wrist.get("strap_gap", 1.65))
+    path, s = strap_path(scale["strap_y"], scale["strap_z"], wrist, wrist.get("strap_gap", .95 if woven else 1.65))
     tan = np.gradient(path, axis=0)
     tan /= np.linalg.norm(tan, axis=1)[:, None]
     nor = np.c_[-tan[:, 1], tan[:, 0]]
     nor *= np.sign(nor[0, 1])
     width = lug_w - .3 - 2 * np.clip(s / 45, 0, 1)
     thick = np.interp(s, [0, .35, .8, 1.5, 10, 32], [1.7, 2.7, 3.3, 3.7, 3.7, 3.0])  # rounded end, padded at the lugs
+
+    bulge = .45
+    if woven:
+        width, thick, bulge = np.full_like(s, lug_w - .3), np.interp(s, [0, .35, .8], [.9, 1.3, 1.5]), .06
 
     # cross-section: rounded rectangle, domed on top where padded
     corner = .75
@@ -280,13 +313,13 @@ def build_strap(spec, scale, wrist):
                 for f in np.linspace(0, 1, 14)[1:-1]:
                     pts.append((sx * (hw - c) * (1 - 2 * f), sy * ht))
         p = np.array(pts)
-        dome = .45 * (1 - (p[:, 0] / hw) ** 2)
+        dome = bulge * (1 - (p[:, 0] / hw) ** 2)
         p[:, 1] += np.where(p[:, 1] > 0, dome, 0)
         return p
 
     def top(i, x):
         """Height of the strap's upper surface above the centre line."""
-        return thick[i] / 2 + .45 * (1 - (x / (width[i] / 2)) ** 2)
+        return thick[i] / 2 + bulge * (1 - (x / (width[i] / 2)) ** 2)
 
     for side in (1, -1):
         verts, faces, mi = [], [], []
@@ -303,7 +336,11 @@ def build_strap(spec, scale, wrist):
                 mi.append(int(abs(xm) > width[i] / 2 - .22))
         faces += [tuple(range(m)), tuple(range((len(path) - 1) * m, len(path) * m))]
         mi += [1, 1]
-        add_mesh(f"strap{side}", verts, faces, [body, edge], mat_index=mi)
+        ob = add_mesh(f"strap{side}", verts, faces, [body, body if woven else edge], mat_index=mi)
+        if woven:
+            uv = ob.data.uv_layers.new()
+            for loop in ob.data.loops:
+                uv.data[loop.index].uv = (verts[loop.vertex_index][0], s[loop.vertex_index // m])
         if thread:
             build_stitches(side, path, nor, s, width, top, thread)
 
@@ -407,6 +444,8 @@ def build_watch(spec, watch_dir, wrist=None):
     watch_dir = Path(watch_dir)
     if spec.get("case_shape", "round") != "round":
         raise ValueError("only round watches are supported in this prototype")
+    if not (watch_dir / "dial.png").exists():
+        raise ValueError("no dial picture: a watch is never drawn blank")
     R, H = spec["case_diameter_mm"] / 40.3, spec["thickness_mm"] / 11.6  # the profiles' own overall size
     half_l2l, lw = spec["lug_to_lug_mm"] / 2, spec["lug_width_mm"]
     lug_y = lambda y: 14 * R + (y - 14) * (half_l2l - 14 * R) / 10
@@ -420,7 +459,7 @@ def build_watch(spec, watch_dir, wrist=None):
     O = lambda pts: P([(fit_r(r), z) for r, z in pts])
 
     color = pick(METALS, spec.get("case_color"), (.66, .66, .67))
-    steel = metal("steel", color)
+    steel = metal("steel", color, *finish_roughness(spec.get("case_finish")))
     lathe("case", P(CASE[:16]) + O(CASE[16:]), steel)
     png = watch_dir / "bezel.png"
     if face.get("bezel", "plain") != "plain" and png.exists():
@@ -455,9 +494,7 @@ def build_watch(spec, watch_dir, wrist=None):
     # dial with planar UVs
     rd, zd = opening * R, 7.62 * H
     png = watch_dir / "dial.png"
-    mat = dial_material(png) if png.exists() else Mat("dial", Base_Color=pick(COLORS, spec.get("dial_color"), (.6,) * 3),
-                                                      Roughness=.3, Coat_Weight=1.0, Coat_Roughness=.02).m
-    dial = lathe("dial", [(0, zd), (rd, zd)], mat, 192, None)
+    dial = lathe("dial", [(0, zd), (rd, zd)], dial_material(png), 192, None)
     planar_uv(dial, rd)
 
     hf = watch_dir / "hands.json"
@@ -523,8 +560,8 @@ def area_light(loc, target, size, watts, color=(1, 1, 1)):
     return ob
 
 
-def studio(spec, watch_dir, png, size=1200, samples=96):
-    """Render a three-quarter product shot. Returns (build seconds, render seconds)."""
+def studio(spec, watch_dir, png, size=1200, samples=96, front=False):
+    """Render a product shot, three-quarter or almost straight on. Returns (build seconds, render seconds)."""
     t = time.time()
     sc = reset_scene(samples)
     build_watch(spec, watch_dir)
@@ -562,10 +599,15 @@ def studio(spec, watch_dir, png, size=1200, samples=96):
     cam = bpy.data.cameras.new("cam")
     cam.lens, cam.sensor_width, cam.clip_end = 100, 36, 5000
     ob = bpy.data.objects.new("cam", cam)
-    ob.location = (46, -100, 190)
-    target = Vector((1.5, -2.5, 0))
-    ob.rotation_euler = (target - ob.location).to_track_quat("-Z", "Y").to_euler()
-    ob.rotation_euler.rotate_axis("Z", math.radians(-14))
+    ob.location = (8, -38, 215) if front else (46, -100, 190)
+    target = Vector((1.5, 0 if front else -2.5, 0))
+    if front:  # 12 o'clock straight up in the picture
+        z = (ob.location - target).normalized()
+        x = Vector((0, 1, 0)).cross(z).normalized()
+        ob.rotation_euler = Matrix((x, z.cross(x), z)).transposed().to_euler()
+    else:
+        ob.rotation_euler = (target - ob.location).to_track_quat("-Z", "Y").to_euler()
+        ob.rotation_euler.rotate_axis("Z", math.radians(-14))
     sc.collection.objects.link(ob)
     sc.camera = ob
     cam.dof.use_dof, cam.dof.focus_distance, cam.dof.aperture_fstop = True, (target - ob.location).length - 8, 16

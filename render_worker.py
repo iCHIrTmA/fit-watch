@@ -162,6 +162,12 @@ def render(*args, **kw):
         raise
 
 
+def design(spec, watch_dir, png):
+    """A straight product picture of the modelled watch, for the visitor to check before rendering."""
+    _session.key = None  # this replaces the scene
+    wm.studio(spec, watch_dir, png, 640, 24, front=True)
+
+
 def warm():
     """Called once when the render process starts, so the import of bpy is already paid for."""
     return bpy.app.version_string

@@ -6,6 +6,7 @@ A dial built from the command line is "pinned": watch_lookup will not overwrite 
 """
 import argparse
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -114,6 +115,37 @@ def find_centre(gray, cx, cy, r):
             span = 1.5 * step
         best = max(best, (v, p))
     return best[1][0] / k, best[1][1] / k
+
+
+def locate_centre(gray, cx, cy, r):
+    """find_centre from several starting circles; the one with the clearest rings wins. A single start that is too far
+    off can settle beside the real centre, which cuts the dial off on one side."""
+    K = min(1, 420 / max(gray.shape))
+    g = cv2.GaussianBlur(cv2.resize(gray, None, fx=K, fy=K, interpolation=cv2.INTER_AREA), (0, 0), 1.2).astype(np.float32)
+    rad = np.arange(.35 * r * K, 1.6 * r * K, 1.0)
+    starts, found = [(cx, cy, r * f) for f in (.75, 1, 1.3)], []
+    try:
+        k = find_case(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
+        starts.append(tuple(k))
+        found.append((float(k[0]), float(k[1])))
+    except DialError:
+        pass
+    with ThreadPoolExecutor(4) as ex:
+        found += ex.map(lambda s: find_centre(gray, *s), starts)
+    return max(found, key=lambda p: float((_rings(g, p[0] * K, p[1] * K, rad) ** 2).sum()))
+
+
+def drawn_dial(out, spec, size=900):
+    """The dial as the model will show it: texture plus separate hands."""
+    v = cv2.resize(cv2.imread(str(Path(out) / "dial.png")), (size, size), interpolation=cv2.INTER_AREA)
+    f = Path(out) / "hands.json"
+    hands = json.loads(f.read_text()) if f.exists() else {}
+    mm = size / 2 / (17.45 * spec["case_diameter_mm"] / 40.3)
+    for p in hands.get("main", []) + hands.get("sub", []):
+        cv2.fillPoly(v, [np.int32(np.array(p) * [mm, -mm] + size / 2)], (120, 50, 20), cv2.LINE_AA)
+    yy, xx = np.mgrid[:size, :size] - (size - 1) / 2
+    v[np.hypot(xx, yy) > size / 2] = 128
+    return v
 
 
 def full_circles(gray, centre, r, most=9):

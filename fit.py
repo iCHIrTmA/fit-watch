@@ -38,7 +38,7 @@ def assess(spec, circumference_mm=None, flat_mm=None):
                   ("wide and sturdy." if share > .53 else "slim against the case." if share < .47 else "balanced."))
     if not measured:
         points.append("You gave no wrist size, so this assumes an average 17 cm wrist. Add yours for a real answer.")
-    named = {"lug_to_lug_mm": "lug to lug", "thickness_mm": "thickness", "lug_width_mm": "strap width"}
+    named = {"case_diameter_mm": "case diameter", "lug_to_lug_mm": "lug to lug", "thickness_mm": "thickness", "lug_width_mm": "strap width"}
     guessed = [named[e] for e in est if e in named]
     if guessed:
         points.append(f"Not published, so estimated: {', '.join(guessed)}.")

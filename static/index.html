@@ -22,7 +22,7 @@
       <div class="field">
         <label for="watch">Which watch?</label>
         <textarea id="watch" name="watch" rows="2" maxlength="6000" placeholder="Seiko SPB495J1" aria-describedby="watch-help"></textarea>
-        <p class="help" id="watch-help">A reference number, a product link, or the specs pasted in. Round watches only for now.</p>
+        <p class="help" id="watch-help">The brand and reference number, a product or YouTube link, or the specs pasted in. Round watches only for now.</p>
       </div>
 
       <div class="field">
@@ -57,13 +57,14 @@
         </div>
       </fieldset>
 
-      <details class="field"><summary>Add your own photo of the watch</summary>
-        <p class="help">Taken straight at the dial. It is used for the dial if it is clear enough.</p>
-        <input type="file" id="own" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif" aria-label="Photos of the watch, up to 3">
-      </details>
+      <div class="field">
+        <label for="own">Pictures of the watch <small>optional, up to 5</small></label>
+        <p class="help">Useful for a rare or customised watch. Take them straight at the dial, without glare.</p>
+        <input type="file" id="own" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif">
+      </div>
 
       <button class="primary" id="send">Continue to preview</button>
-      <p class="help">Your uploaded files are deleted once they're measured, and the pictures after 24 hours.</p>
+      <p class="help">Your uploaded files are deleted once they're measured. A working copy stays in memory for about an hour so you can still correct the watch. The finished pictures are deleted after 24 hours.</p>
     </form>
   </section>
 
@@ -73,7 +74,17 @@
     <progress id="bar" max="10"></progress>
   </section>
 
+  <section id="need" hidden>
+    <h1>Help me find this watch</h1>
+    <p class="lead" id="need-text"></p>
+  </section>
+
   <section id="check" hidden>
+    <h1>Is this your watch?</h1>
+    <div id="look">
+      <figure id="design"><img id="design-img" alt="" hidden><p id="design-wait">Drawing the watch…</p></figure>
+      <div id="look-side"><h2 id="design-name"></h2><ul id="design-notes"></ul></div>
+    </div>
     <h1>Does the disc lie flat on your wrist?</h1>
     <p class="lead">The grey disc is the size of the watch. If it looks tipped, move the slider until it rests on the skin like a coin would.</p>
     <div id="previews"></div>
@@ -84,6 +95,16 @@
     <div class="head"><h1 id="result-title"></h1><a class="button" id="zip" download>Download all</a></div>
     <div id="gallery"></div>
   </section>
+
+  <form id="more" hidden>
+    <h2 id="more-title"></h2>
+    <label for="more-text">Links or details</label>
+    <textarea id="more-text" name="text" rows="3" maxlength="3000" placeholder="https://www.youtube.com/watch?v=…&#10;Green dial, brown leather strap, 38 mm" aria-describedby="more-help"></textarea>
+    <p class="help" id="more-help">A product page, a direct link to a picture, or a YouTube video. From a video I use the title, the description and a few still frames.</p>
+    <label for="more-files">Pictures of the watch <small>up to 5, straight at the dial</small></label>
+    <input type="file" id="more-files" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif">
+    <button id="more-send">Update the watch</button>
+  </form>
 
   <aside id="panel" hidden>
     <section class="fit"><h2 id="fit-head"></h2><ul id="fit-points"></ul></section>

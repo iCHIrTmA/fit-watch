@@ -24,7 +24,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
@@ -41,15 +41,16 @@ DB = ROOT / "data" / "jobs.sqlite"
 ORDERS_PER_HOUR = int(os.environ.get("ORDERS_PER_HOUR", 10))     # per visitor
 ORDERS_PER_DAY = int(os.environ.get("ORDERS_PER_DAY", 60))      # everyone together
 CHATS_PER_ORDER, CHATS_PER_DAY = 20, 400
-MAX_PHOTOS, MAX_FILE, MAX_WATCH_PHOTOS = 10, 15_000_000, 3
+MAX_PHOTOS, MAX_FILE, MAX_WATCH_PHOTOS = 10, 15_000_000, 5
+DESIGNS_PER_ORDER = 6   # times a visitor can add links or pictures of the watch
 MAX_BODY = (MAX_PHOTOS + MAX_WATCH_PHOTOS) * MAX_FILE + 100_000
 MAX_PIXELS = 60_000_000
 KEEP_HOURS, LIVE_HOURS = 24, 1
 MAX_OPEN = 6            # orders being analysed or rendered, or waiting for it
-MAX_LIVE = 12           # orders whose photos are held in memory
+MAX_LIVE = 8            # orders whose photos are held in memory
 TILT = 45
 
-live = {}               # job id -> {"photos": [(rgb, f, pose)], "touched": time}
+live = {}               # job id -> {"photos": [(rgb, f, pose)], "touched": time, "done": pictures were made}
 lock = threading.RLock()
 analysing = ThreadPoolExecutor(2, "analyse")
 rendering = ThreadPoolExecutor(1, "render")  # one order at a time gets the whole CPU
@@ -142,38 +143,91 @@ def awake(minutes=10):
 
 # ---------- the job ----------
 
+def read_pictures(paths):
+    got = []
+    for p in paths:
+        try:
+            with Image.open(p) as im:
+                im.thumbnail((3000, 3000))
+                got.append((p.name, ImageOps.exif_transpose(im).convert("RGB")))
+        except Exception as e:
+            print(f"own watch photo unusable: {type(e).__name__}")
+    return got
+
+
+def design_notes(spec, extra=()):
+    notes = list(extra)
+    if spec.get("design") == "yours":
+        notes.append("The dial comes from what you added.")
+    elif spec.get("design") == "similar":
+        notes.append("I found no clear picture of this exact version, so this is the closest one I could find. Add a link or a picture to correct it.")
+    if "case_diameter_mm" in spec["estimated_fields"]:
+        notes.append("I couldn't find the size of this watch, so the pictures assume 40 mm. Add its case diameter for true scale.")
+    if any(w in (spec["strap"].get("type") or "").lower() for w in ("bracelet", "metal", "mesh", "jubilee")):
+        notes.append("The bracelet is drawn with plain three-piece links, whatever the real one looks like.")
+    return notes
+
+
 def find_watch(jid, text, own_photos, folder):
+    """The first design, or None after noting what is missing. Watches that can't be drawn at all raise."""
     t = time.time()
     try:
-        spec, d, _ = watch_lookup.lookup(text, private=folder / "watch")
-        if spec["case_shape"] != "round":
-            raise LookupError(f"That looks like a {spec['case_shape']} watch. Only round watches work in this prototype.")
-        notes = []
-        if own_photos:
-            mine = folder / "watch_photo"
-            mine.mkdir(exist_ok=True)
-            got = []
-            for p in own_photos:
-                try:
-                    got.append((p.name, Image.open(p).convert("RGB")))
-                except Exception as e:
-                    print(f"own dial photo unusable: {type(e).__name__}")
-            own = json.loads(json.dumps(spec))
-            if watch_lookup.build_look(got, mine, own):
-                (mine / "spec.json").write_text(json.dumps(own, ensure_ascii=False))
-                spec, d = own, mine
-                notes.append("The dial comes from your own photo.")
-            else:
-                notes.append("Your watch photo wasn't straight enough to use, so the dial comes from the product photo.")
-        if not (d / "dial.png").exists():
-            raise LookupError("I found the watch but no clear, straight-on photo of its dial. "
-                              "Please add one under watch photos and send the order again.")
-        if any(w in (spec["strap"].get("type") or "").lower() for w in ("bracelet", "metal", "mesh", "jubilee")):
-            notes.append("The bracelet is drawn with plain three-piece links, whatever the real one looks like.")
-        update(jid, spec=spec, watch_dir=str(d), notes=notes)
+        spec, d, notes = watch_lookup.design(text, read_pictures(own_photos), folder)
+        update(jid, spec=spec, watch_dir=str(d), notes=design_notes(spec, notes))
         return spec
+    except watch_lookup.NotRound:
+        raise
+    except (LookupError, ValueError) as e:
+        print(f"design needed: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        update(jid, need=str(e) if type(e) is LookupError else "That link can't be used.")
+        return None
     finally:
         add_time(jid, "watch lookup", time.time() - t)
+
+
+def draw_design(jid, version):
+    """Picture of the 3D watch for the visitor to check. Waits its turn behind running orders."""
+    try:
+        s = load_job(jid)
+        if s["design"] != version or s["stage"] != "preview":
+            return
+        agent.renderer.design(s["spec"], s["watch_dir"], JOBS / jid / f"design{version}.png")
+        with lock:
+            if load_job(jid)["design"] == version:
+                update(jid, design_ready=version)
+    except Exception as e:
+        print(f"design picture failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
+
+
+def to_preview(jid, spec, **kw):
+    with lock:
+        s = load_job(jid)
+        n = s.get("design", 0) + 1
+        update(jid, stage="preview", design=n, need=None, fit=fit.assess(spec, *s["size"]), **kw)
+    rendering.submit(draw_design, jid, n)
+
+
+def redesign(jid, text, paths):
+    """The visitor added links, details or pictures of the watch."""
+    t = time.time()
+    s = load_job(jid)
+    try:
+        awake()
+        out = JOBS / jid / f"model{s['tries']}"
+        spec, notes = watch_lookup.refine(s["watch"], s.get("spec"), s.get("watch_dir"), text, read_pictures(paths), out)
+        update(jid, spec=spec, watch_dir=str(out), notes=design_notes(spec, notes))
+        to_preview(jid, spec)
+    except Exception as e:
+        print(f"redesign failed: {type(e).__name__}: {str(e)[:300]}", flush=True)
+        why = str(e) if isinstance(e, LookupError) and not isinstance(e, KeyError) else "I couldn't read what you added just now. Please try again, or add something else."
+        if s.get("spec") and (Path(s["watch_dir"]) / "dial.png").exists():  # keep what there was
+            update(jid, stage="preview", notes=[why, *s.get("notes", [])])
+        else:
+            update(jid, stage="design", need=why)
+    finally:
+        add_time(jid, "design update", time.time() - t)
+        for p in paths:
+            p.unlink(missing_ok=True)
 
 
 def add_time(jid, name, s):
@@ -200,10 +254,15 @@ def analyse(jid, text, paths, own, circ, flat):
             add_time(jid, "wrist analysis", time.time() - t)
             spec = watch.result()
         with lock:
-            live[jid] = {"photos": found, "touched": time.time()}
-            while len(live) > MAX_LIVE:
-                del live[min(live, key=lambda j: live[j]["touched"])]
-        update(jid, stage="preview", photos=[photo_state(p) for *_, p in found], fit=fit.assess(spec, circ, flat))
+            live[jid] = {"photos": found, "touched": time.time(), "done": False}
+            while len(live) > MAX_LIVE:  # finished orders go first
+                del live[min(live, key=lambda j: (not live[j]["done"], live[j]["touched"]))]
+        photos = [photo_state(p) for *_, p in found]
+        update(jid, photos=photos, size=(circ, flat))
+        if spec:
+            to_preview(jid, spec)
+        else:
+            update(jid, stage="design")
     except Exception as e:
         fail(jid, e)
     finally:
@@ -213,7 +272,7 @@ def analyse(jid, text, paths, own, circ, flat):
 
 def fail(jid, e):
     print(f"job failed: {type(e).__name__}: {str(e)[:300]}", flush=True)
-    message = str(e) if type(e) in (LookupError, wrist_pose.PoseError) else \
+    message = str(e) if type(e) in (LookupError, watch_lookup.NotRound, wrist_pose.PoseError) else \
         "That link can't be used. Try the reference number instead." if isinstance(e, ValueError) else \
         "The watch lookup service isn't answering. Please try again in a few minutes." if isinstance(e, gateway.GatewayError) else \
         "Something went wrong on our side. Please try again."
@@ -223,18 +282,22 @@ def fail(jid, e):
 def render(jid, chosen):
     try:
         awake()
-        s = update(jid, stage="rendering")
+        s = load_job(jid)
+        n = s.get("round", 0) + 1
+        shutil.rmtree(JOBS / jid / f"images{n - 1}", ignore_errors=True)
+        s = update(jid, stage="rendering", round=n, images=[])
         names = []
 
         def each(name):
             with lock:
                 names.append(name)
                 update(jid, images=sorted(names))
-        names_out, T = agent.render_order(chosen, s["spec"], s["watch_dir"], JOBS / jid / "images", each)
+        names_out, T = agent.render_order(chosen, s["spec"], s["watch_dir"], JOBS / jid / f"images{n}", each)
         with lock:
             t = load_job(jid)["timings"] | {k: round(v, 1) for k, v in T.items() if k != "total"} | {"render stage in all": round(T["total"], 1)}
             update(jid, stage="done", images=names_out, timings=t)
-            live.pop(jid, None)
+            if jid in live:  # kept for a while: the visitor may still correct the design
+                live[jid] |= {"done": True, "touched": time.time()}
         print("order done:", len(chosen), "photos", t, flush=True)
     except Exception as e:
         fail(jid, e)
@@ -273,7 +336,7 @@ async def headers(request, call_next):
         size = request.headers.get("content-length")
         if not (size or "").isdigit():
             return JSONResponse({"detail": "Missing length."}, 411)
-        if int(size) > (MAX_BODY if request.url.path == "/api/orders" else 20_000):
+        if int(size) > (MAX_BODY if request.url.path == "/api/orders" else MAX_WATCH_PHOTOS * MAX_FILE + 100_000 if request.url.path.endswith("/design") else 20_000):
             return JSONResponse({"detail": "That upload is too large. The limit is 10 photos of 15 MB each."}, 413)
     r = await call_next(request)
     r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
@@ -282,6 +345,10 @@ async def headers(request, call_next):
     if request.url.path.startswith("/api/"):
         r.headers["Cache-Control"] = "private, no-store"
     return r
+
+
+def images_dir(jid, s):
+    return JOBS / jid / (f"images{s['round']}" if s.get("round") else "images")
 
 
 def number(form, name, lo, hi, scale=1.0):
@@ -343,7 +410,7 @@ async def create(request: Request):
             check_limits(who)
             with db() as c:
                 c.execute("INSERT INTO jobs VALUES (?,?,?,?)", (jid, time.time(), who, json.dumps(
-                    {"stage": "analysing", "count": len(paths), "timings": {}, "images": [], "chat": []})))
+                    {"stage": "analysing", "watch": text, "tries": 0, "count": len(paths), "timings": {}, "images": [], "chat": []})))
     except HTTPException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -354,11 +421,58 @@ async def create(request: Request):
 @app.get("/api/orders/{jid}")
 def status(jid: str):
     s = load_job(jid)
-    s.pop("watch_dir", None)
-    if s["stage"] == "preview" and jid not in live:
+    if s["stage"] in ("preview", "design") and jid not in live:
         s = update(jid, stage="failed", error="This order was left open too long, so its photos were removed. Please send it again.")
-        s.pop("watch_dir", None)
+    s["can_change"] = jid in live and s.get("tries", 0) < DESIGNS_PER_ORDER
+    s.pop("watch_dir", None)
     return s
+
+
+@app.post("/api/orders/{jid}/design")
+async def add_to_design(jid: str, request: Request):
+    """Links, details or pictures that show what the watch really looks like."""
+    def usable():
+        s = load_job(jid)
+        if s["stage"] not in ("design", "preview", "done"):
+            raise HTTPException(409, "Please wait until the current step is finished.")
+        if jid not in live:
+            raise HTTPException(409, "Your wrist photos have already been removed. Please start a new order.")
+        if s["tries"] >= DESIGNS_PER_ORDER:
+            raise HTTPException(429, "That's all the changes for this order. Please start a new one.")
+        return s
+    usable()
+    form = await request.form(max_files=MAX_WATCH_PHOTOS, max_fields=4)
+    text = str(form.get("text") or "").strip()
+    pics = [p for p in form.getlist("watch_photos") if isinstance(p, UploadFile) and p.size]
+    if len(text) > 3000 or not (text or pics):
+        raise HTTPException(422, "Add a link, a picture or some details of the watch.")
+    folder, tag, paths = JOBS / jid, secrets.token_hex(4), []
+
+    def store():
+        for i, p in enumerate(pics):
+            paths.append(folder / f"own{tag}{i}")
+            keep_upload(p, paths[-1])
+    try:
+        await run_in_threadpool(store)
+        with lock:
+            s = usable()
+            live[jid] |= {"touched": time.time(), "done": False}
+            update(jid, stage="analysing", tries=s["tries"] + 1)
+    except HTTPException:
+        for p in paths:
+            p.unlink(missing_ok=True)
+        raise
+    analysing.submit(redesign, jid, text, paths)
+    return {"ok": True}
+
+
+@app.get("/api/orders/{jid}/design.png")
+def design_picture(jid: str):
+    s = load_job(jid)
+    f = JOBS / jid / f"design{s.get('design_ready')}.png"
+    if not s.get("design_ready") or not f.exists():
+        raise HTTPException(404, "Not drawn yet.")
+    return FileResponse(f, media_type="image/png")
 
 
 def live_photo(jid, i):
@@ -427,7 +541,9 @@ async def start_render(jid: str, request: Request):
         if any(not 0 <= i < len(photos) or isinstance(photos[i][2], Exception) for i in tilts):
             raise HTTPException(422, "One of the chosen photos can't be used.")
         chosen = [(photos[i][0], wrist_pose.retilt(photos[i][2], tilts[i])) for i in sorted(tilts)]
-        update(jid, stage="queued", chosen=len(chosen))
+        if not (Path(s["watch_dir"]) / "dial.png").exists():
+            raise HTTPException(409, "There is no picture of this watch's dial yet.")
+        update(jid, stage="queued", chosen=len(chosen), images=[], tilts=tilts)
     rendering.submit(render, jid, chosen)
     return {"ok": True}
 
@@ -437,7 +553,7 @@ def image(jid: str, name: str, download: bool = False):
     s = load_job(jid)
     if name not in s["images"]:
         raise HTTPException(404, "No such image.")
-    return FileResponse(JOBS / jid / "images" / name, media_type="image/jpeg", filename=f"fit-watch-{name}" if download else None)
+    return FileResponse(images_dir(jid, s) / name, media_type="image/jpeg", filename=f"fit-watch-{name}" if download else None)
 
 
 @app.get("/api/orders/{jid}/images.zip")
@@ -448,7 +564,7 @@ def images_zip(jid: str):
     b = io.BytesIO()
     with zipfile.ZipFile(b, "w") as z:
         for n in s["images"]:
-            z.write(JOBS / jid / "images" / n, f"fit-watch-{n}")
+            z.write(images_dir(jid, s) / n, f"fit-watch-{n}")
     return Response(b.getvalue(), media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="fit-watch.zip"'})
 
 
