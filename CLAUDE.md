@@ -357,6 +357,12 @@ for every job and show them in a debug panel.
   pictures, then its screenshot, then image search.
 - `linked_images` collects every picture address in the page's code (lazy-loaded galleries too); the ten best are tried.
 
+### Addresses (Dec 29)
+
+- The app: https://fit-watch-agent-3fj7.sprites.app (Sprite name + organisation code; the long `http--...` address works too).
+- https://fit-watch.fly.dev only forwards there (`redirect/`, one small Fly machine that sleeps when idle). It must stay a redirect: behind a proxy all
+  visitors would share one address and so one order limit.
+
 ## 10. Safeguards (public demo)
 
 Per-IP rate limit (10 orders/hour), daily global cap, Sprite spend limit,

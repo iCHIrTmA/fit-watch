@@ -5,7 +5,7 @@ See any round watch on your own wrist, at true size, before you buy it.
 Name a watch, and if you like add 1 to 10 photos of your wrist, its size, or both. fit-watch looks the watch up, builds it in 3D from its real
 dimensions and dial, and returns 10 pictures of it on your wrist, plus a plain answer on how it fits.
 
-**Try it:** https://http--fit-watch-agent--default--jonrue-dev-gmail-com.sprites.app
+**Try it:** https://fit-watch.fly.dev (opens the app on its Sprite, https://fit-watch-agent-3fj7.sprites.app)
 
 Built for the Fly.io Hack-mas hackathon. It is a prototype: the pictures are renderings, so check the maker's specs before you buy.
 
@@ -16,7 +16,7 @@ Built for the Fly.io Hack-mas hackathon. It is a prototype: the pictures are ren
    Or type in the distance around your wrist or its width across the top. Both are optional: without
    photos you see the watch on an example wrist scaled to your size, and without a size it uses an average man's wrist (7 inches, 17.7 cm, around).
 3. **Check the watch and the angle.** You see the 3D watch before anything is rendered. If it isn't right, add links, pictures, a
-   YouTube video or details such as "green dial, 38 mm". The preview shows it on your wrist: drag it, or use the sliders to move, turn and rotate it.
+   YouTube video or details such as "green dial, 38 mm". The preview shows it on your wrist: drag it, or use the sliders to move, turn and rotate it. You can also add wrist photos or a short video here; from a video, up to three clear stills are used.
 4. **Get 10 pictures**, a fit verdict, the spec sheet and a chat about the watch. You can still correct the watch and render again.
 5. **Make a video** (example wrist only): 3 seconds of the watch on a gently moving wrist, in about a minute.
 
