@@ -52,13 +52,13 @@ MAX_VIDEO = 100_000_000  # bytes, one per upload
 UPLOADS_PER_ORDER = 6   # times a visitor can add wrist photos or a video on the check page
 DESIGNS_PER_ORDER = 6   # times a visitor can add links or pictures of the watch
 MAX_BODY = (MAX_PHOTOS + MAX_WATCH_PHOTOS) * MAX_FILE + 100_000
-MAX_PIXELS = 60_000_000
+MAX_PIXELS = 110_000_000
 KEEP_HOURS, LIVE_HOURS = 24, 1
 MAX_OPEN = 6            # orders being analysed or rendered, or waiting for it
 MAX_VIDEOS = 4          # videos waiting or being made
 VIDEO_PHOTO = 1         # the example photo used for videos; only one with a closed hand works well
 MAX_LIVE = 8            # orders whose photos are held in memory
-LIMITS = (45, -70, 40, 25)  # visitor corrections: turn around the wrist (deg), along the arm (mm, from and to), rotate (deg)
+LIMITS = (45, -70, 40, 25)  # visitor corrections: turn around the wrist (deg), along the arm (mm, from and to), rotate (deg, also from 180)
 SAMPLE_ROLL = {"wrist1": 35, "wrist2": 25}  # deg, set by eye: the hand landmarks scatter by 15 deg on these
 
 live = {}               # job id -> {"photos": [(rgb, f, pose)], "touched": time, "done": pictures were made}
@@ -265,10 +265,12 @@ def add_time(jid, name, s):
         update(jid, timings=T | {name: round(s, 1)})
 
 
-def photo_state(pose, forced=False):
+def photo_state(pose):
     if isinstance(pose, Exception):
-        return {"ok": False, "reason": str(pose), "can_force": pose.can_force}
-    return {"ok": True, "roll": round(pose["base_roll"], 1), "forced": forced}
+        return {"ok": False, "reason": str(pose)}
+    guess = "" if pose["easy"] else "This wrist already has a watch on, so mine is drawn over it. A bare wrist looks better." if pose["wearing"] else \
+        f"I took this as a {pose['arm']} wrist{', inner side' if pose['side'] == 'inner' else ''}. Move the watch if it doesn't sit right."
+    return {"ok": True, "roll": round(pose["base_roll"], 1), "right": pose["arm"] == "right", "guess": guess}
 
 
 def analyse(jid, text, paths, own, circ, flat):
@@ -281,7 +283,14 @@ def analyse(jid, text, paths, own, circ, flat):
             watch = ex.submit(find_watch, jid, text, own, folder)
             t = time.time()
             found = agent.analyse(wrists, circ, flat)
-            if not paths:
+            note = ""
+            if paths and all(isinstance(p, Exception) for *_, p in found):  # never a dead end: carry on with the example
+                note = f"{found[0][2]} So here is an example wrist. You can add another photo below."
+                wrists = sorted(SAMPLES.glob("*.jpg"))
+                found = agent.analyse(wrists, circ, flat) if wrists else found
+                if wrists:
+                    update(jid, sample=True, count=0)
+            if not paths or note and wrists:
                 found = [(rgb, f, p if isinstance(p, Exception) else wrist_pose.retilt({**p, "base_roll": SAMPLE_ROLL.get(w.stem, p["base_roll"])}, 0))
                          for w, (rgb, f, p) in zip(wrists, found)]
             add_time(jid, "wrist analysis", time.time() - t)
@@ -291,7 +300,7 @@ def analyse(jid, text, paths, own, circ, flat):
             while len(live) > MAX_LIVE:  # finished orders go first
                 del live[min(live, key=lambda j: (not live[j]["done"], live[j]["touched"]))]
         photos = [photo_state(p) for *_, p in found]
-        update(jid, photos=photos, size=(circ, flat))
+        update(jid, photos=photos, size=(circ, flat), add_note=note)
         if spec:
             to_preview(jid, spec)
         else:
@@ -317,14 +326,14 @@ def more_photos(jid, paths, film):
                 seen = iter(agent.analyse(made, *s["size"]))
                 parts = [[next(seen) for _ in part] for part in parts]
                 good = [next((r for r in part if not isinstance(r[2], Exception)), None) for part in parts]
-                good = [r for r in good if r] or [r for part in parts for r in part if r[2].can_force][:1]  # one the visitor may insist on
+                good = [r for r in good if r]
                 if not good:
-                    note = "I couldn't measure a wrist in that video. Film the back of a bare wrist with part of the hand in view, in good light."
+                    note = "I couldn't see a wrist in that video. Try a slower one in good light, or add a photo."
                 found += good
             except (ValueError, subprocess.SubprocessError) as e:
                 print(f"wrist video unusable: {type(e).__name__}", flush=True)
                 note = "That video couldn't be read. Try a shorter one, or add photos."
-        usable = [r for r in found if not isinstance(r[2], Exception) or r[2].can_force]
+        usable = [r for r in found if not isinstance(r[2], Exception)]
         if not usable:
             note = note or next((str(r[2]) for r in found), "")
         with lock:
@@ -497,11 +506,11 @@ def keep_upload(up, path):
     write_upload(up, path, MAX_FILE, "One of the photos is larger than 15 MB.")
     try:
         with Image.open(path) as im:
-            ok = im.format in ("JPEG", "MPO", "PNG", "WEBP", "HEIF") and im.width * im.height <= MAX_PIXELS and min(im.size) >= 400
+            ok = im.format in ("JPEG", "MPO", "PNG", "WEBP", "HEIF", "AVIF", "GIF", "BMP", "TIFF") and im.width * im.height <= MAX_PIXELS and min(im.size) >= 150
     except Exception:
         ok = False
     if not ok:
-        raise HTTPException(422, "One of the files isn't a usable photo. Send JPEG, PNG, WebP or HEIC, at least 400 pixels wide.")
+        raise HTTPException(422, "One of the files isn't a usable photo. Send a normal picture file such as JPEG, PNG or HEIC, at least 150 pixels wide.")
     return path
 
 
@@ -615,7 +624,7 @@ def live_photo(jid, i):
 def move(pose, tilt=0.0, shift=0.0, twist=0.0):
     """The pose with the visitor's corrections, which are checked here."""
     turn, back, ahead, rotate = LIMITS
-    if not (-turn <= tilt <= turn and back <= shift <= ahead and -rotate <= twist <= rotate):
+    if not (-turn <= tilt <= turn and back <= shift <= ahead and (abs(twist) <= rotate or abs(twist - 180) <= rotate)):
         raise HTTPException(422, "The watch can't be moved that far.")
     return wrist_pose.retilt(pose, tilt, shift, twist)
 
@@ -686,29 +695,6 @@ async def add_photos(jid: str, request: Request):
         raise
     analysing.submit(more_photos, jid, paths, film_path)
     return {"ok": True}
-
-
-@app.post("/api/orders/{jid}/photos/{i}/use")
-def use_anyway(jid: str, i: int):
-    _, (rgb, f, pose) = live_photo(jid, i)
-    if not isinstance(pose, Exception) or not pose.can_force:
-        raise HTTPException(409, "This photo can't be used.")
-    try:
-        fixed = wrist_pose.estimate(rgb, f, *measurements(jid), force=True)
-    except wrist_pose.PoseError as e:
-        fixed = e
-        e.can_force = False
-    with lock:
-        s, _ = live_photo(jid, i)
-        live[jid]["photos"][i] = (rgb, f, fixed)
-        s["photos"][i] = photo_state(fixed, forced=True)
-        update(jid, photos=s["photos"])
-    return s["photos"][i]
-
-
-def measurements(jid):
-    """(circumference, flat width) as the poses of this order used them."""
-    return None, load_job(jid)["fit"]["numbers"]["flat_wrist_mm"]
 
 
 @app.post("/api/orders/{jid}/render")

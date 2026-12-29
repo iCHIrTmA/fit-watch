@@ -29,7 +29,6 @@ def main():
     ap.add_argument("--roll", type=float, help="roll in degrees, instead of estimating it")
     ap.add_argument("--tilt", type=float, default=0, help="correction added to the roll (+ turns the dial away from the camera)")
     ap.add_argument("--disc-pick", action="store_true", help="roll from one Claude disc comparison per photo")
-    ap.add_argument("--force", action="store_true", help="use photos whose back of the wrist was not recognised")
     ap.add_argument("--preview", action="store_true")
     a = ap.parse_args()
     circ = a.wrist_cm and a.wrist_cm * 10
@@ -38,7 +37,7 @@ def main():
     t0 = time.time()
     spec, watch_dir, _ = watch_lookup.lookup(a.watch)
     t1 = time.time()
-    found = agent.analyse(a.photos, circ, a.flat_mm, roll=a.roll, tilt=a.tilt, disc_pick=a.disc_pick, force=a.force)
+    found = agent.analyse(a.photos, circ, a.flat_mm, roll=a.roll, tilt=a.tilt, disc_pick=a.disc_pick)
     t2 = time.time()
     good = []
     for path, (rgb, _, pose) in zip(a.photos, found):

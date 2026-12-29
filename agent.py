@@ -17,11 +17,14 @@ from PIL import Image
 
 import composite
 import lighting
+import gateway
 import wrist_pose
 
 pillow_heif.register_heif_opener()
 
 LONG = 2016      # long side of a finished image
+SMALL = 1400     # smaller photos are enlarged to this
+SMALL_WRIST = .15  # wrist width / long side of the photo, below which the photo is cropped to the arm
 CROP = 700       # px, longest side of the rendered watch crop; closer photos are scaled down to it
 IMAGES = 10
 # close-ups: (width in mm, shift toward the hand in mm, shift toward 12 o'clock in mm, height / width, arm horizontal)
@@ -33,11 +36,41 @@ CLOSEUPS = [(72, 2, 0, 1, True), (100, 8, 0, 1.25, False), (62, 0, 2, 1, False),
 
 def load_photo(path):
     """Upright photo scaled to the output size, with its focal length."""
-    rgb, f = wrist_pose.load(path)
-    k = min(1, LONG / max(rgb.shape[:2]))
-    if k < 1:
-        rgb = cv2.resize(rgb, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    return fit_size(*wrist_pose.load(path))
+
+
+def fit_size(rgb, f):
+    """Large photos are scaled down to the output size; small ones up, so the watch on them can still be drawn sharply."""
+    long = max(rgb.shape[:2])
+    k = LONG / long if long > LONG else min(4, SMALL / long) if long < SMALL else 1
+    if k != 1:
+        rgb = cv2.resize(rgb, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
     return rgb, f * k
+
+
+def closer(path, pose, circumference_mm, flat_mm):
+    """When the wrist is a small part of the photo (a mirror picture, a whole arm): the part around it at full resolution, measured again."""
+    full, f = wrist_pose.load(path)
+    k = max(full.shape[:2]) / max(pose["size"])
+    at = wrist_pose.where(pose)
+    c, size = pose["station"] * k, 2 * pose["half_px"] * k * 6.5
+    H, W = full.shape[:2]
+    w, h = (min(W, size), min(H, size * 1.25)) if H > W else (min(W, size * 1.25), min(H, size))
+    x, y = np.clip(c - [w / 2, h / 2], 0, [W - w, H - h]).astype(int)
+    part = full[y:y + int(h), x:x + int(w)]
+    rgb, f2 = fit_size(part, f)
+    s = rgb.shape[1] / part.shape[1]
+    at |= {n: (at[n] * k - [x, y]) * s for n in ("edge_a", "edge_b", "hand")}
+    try:  # a second look at the enlarged part is more exact
+        z = min(1, 1000 / max(rgb.shape[:2]))
+        near = wrist_pose.point_out(cv2.resize(rgb, None, fx=z, fy=z, interpolation=cv2.INTER_AREA))
+        near = {n: v / z if isinstance(v, np.ndarray) else v for n, v in near.items()}
+        off = np.linalg.norm((near["edge_a"] + near["edge_b"] - at["edge_a"] - at["edge_b"]) / 2)
+        if off < 2 * np.linalg.norm(at["edge_a"] - at["edge_b"]):  # still the same wrist
+            at = near | {"arm": at["arm"]}
+    except (wrist_pose.PoseError, gateway.GatewayError, OSError):
+        pass
+    return rgb, f2, wrist_pose.estimate(rgb, f2, circumference_mm, flat_mm, at=at)
 
 
 _analysts = ThreadPoolExecutor(4, "pose")
@@ -49,7 +82,10 @@ def analyse(paths, circumference_mm=None, flat_mm=None, each=None, **kw):
         try:
             rgb, f = load_photo(paths[i])
             try:
-                r = rgb, f, wrist_pose.estimate(rgb, f, circumference_mm, flat_mm, **kw)
+                pose = wrist_pose.estimate(rgb, f, circumference_mm, flat_mm, **kw)
+                r = rgb, f, pose
+                if 2 * pose["half_px"] < SMALL_WRIST * max(pose["size"]):
+                    r = closer(paths[i], pose, circumference_mm, flat_mm)
             except wrist_pose.PoseError as e:
                 r = rgb, f, e
         except Exception as e:

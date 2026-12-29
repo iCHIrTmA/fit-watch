@@ -12,6 +12,7 @@ LAMP_RADIUS = 8.0   # deg; matches the soft edge of the coins' real shadows
 LAMP_MIN = 35       # deg above the dial; a lower lamp would leave the dial in the bezel's shadow
 GLARE_GAP = 24      # deg kept between the lamp and the direction the dial mirrors to the camera
 SKIN_ALBEDO = .42   # luminance; sets the exposure, since skin and light level cannot be told apart
+MOST_LIGHT = 1.2  # light on the dial, 1 = white paper at the photo's white
 LUMA = np.array([.2126, .7152, .0722])
 
 
@@ -121,4 +122,9 @@ def environment(photo, pose, h=256):
     rad = np.radians(LAMP_RADIUS)
     lamp = np.clip((cosang - np.cos(rad * 1.15)) / (np.cos(rad * .85) - np.cos(rad * 1.15)), 0, 1)
     env += lamp[..., None] * warm * (key / SKIN_ALBEDO * np.pi / (lamp * dom).sum())
-    return env.astype(np.float32), {"key_dir": key_dir, "key": key, "fill": fill, "skin": skin}
+    # a cut-out or studio photo has a pure white background: taken as light, it would wash out a pale dial
+    on_dial = float(((env @ LUMA) * np.clip(d @ pose["R"][:, 2], 0, None) * dom).sum() / np.pi)
+    white = float((keep[..., 0] * (lin.min(-1) > .9)).sum() / keep.sum())
+    if white > .4:
+        env *= min(1, MOST_LIGHT / on_dial)
+    return env.astype(np.float32), {"key_dir": key_dir, "key": key, "fill": fill, "skin": skin, "on_dial": on_dial, "white": white}

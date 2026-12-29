@@ -219,6 +219,18 @@ says it is an example wrist. If the folder is empty, the app asks for a photo.
 - `wrist_video.py`: first 20 s, 18 frames, the two sharpest of each third are measured, up to three stills are kept. HDR is tone-mapped. ffmpeg is held to the
   MP4/MOV or WebM reader and local files, so a disguised playlist can't open addresses. Tested with videos made from the example photos, not a real phone video.
 
+### Any wrist photo works (Dec 29)
+
+- User's rule: wrist photos must be painless; assume, don't refuse. Only pictures without a real arm are refused, and then the example wrist is shown, so an
+  order never stops there. There is no "Use anyway" button any more.
+- `easy_arm` keeps the old path (left forearm, back of the wrist, no Claude). Anything else: Claude (`point_out`, one call, about 3 s) gives the arm's edges at the
+  watch position, the hand and the side; `outline_near` refines the edges with GrabCut or assumes a straight arm; without Claude, `from_landmarks`.
+- Claude mixes up left and right. Hand landmarks that all agree were right on every photo checked, so they decide. On a right wrist the watch is turned round
+  (`pose["arm"]`), and the visitor has a "Turn round" button (twist near 180).
+- Landmark roll is unreliable there, so it is held to 5 deg. Small wrists (mirror pictures) are cropped and measured again (`agent.closer`); small photos are enlarged.
+- Cut-out photos: a pure white background is not a lamp, so `lighting.environment` caps the light on the dial there (`MOST_LIGHT`); other photos are unchanged.
+- Tested on 23 stock and forum pictures with an arm (inner side, right arms, tattoos, mirror pictures, dark skin): all placed. A watch already worn is only partly covered.
+
 ### Loading watch (Dec 29)
 
 - Every waiting state shows one inline SVG (`.clock` in `index.html`, copied by `clockCopy`), inspired by the Credor Eichi II (user's choice): white dial in a soft halo (no strap, lugs or crown), blue

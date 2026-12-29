@@ -12,7 +12,7 @@ Built for the Fly.io Hack-mas hackathon. It is a prototype: the pictures are ren
 ## How to use it
 
 1. **Name the watch.** Use the brand and reference number, a product or YouTube link, or pasted specs. You can add your own pictures of it.
-2. **Add wrist photos.** Bare left wrist, back of the wrist facing the camera, part of the hand visible, 20 to 30 cm away.
+2. **Add wrist photos.** Any photo with your wrist in it works, left or right. Best is a bare wrist, close up and in good light.
    Or type in the distance around your wrist or its width across the top. Both are optional: without
    photos you see the watch on an example wrist scaled to your size, and without a size it uses an average man's wrist (7 inches, 17.7 cm, around).
 3. **Check the watch and the angle.** You see the 3D watch before anything is rendered. If it isn't right, add links, pictures, a

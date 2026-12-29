@@ -64,7 +64,7 @@ def crop_view(rgb, pose, width=560):
 
 def view_matrix(pose, width):
     """Photo -> preview picture: arm level, 150 mm across, always framed on the measured spot so it doesn't move with the watch."""
-    d = pose["geom"]["d"]
+    d = pose["geom"]["d"] * (-1 if pose.get("arm") == "right" else 1)  # the watch is upright in the picture
     k = pose["half_px"] / (pose.get("measured_wrist") or pose["wrist"])["half_width"]
     M = cv2.getRotationMatrix2D(tuple(map(float, pose["station"])), float(np.degrees(np.arctan2(d[1], d[0]))), width / (150 * k))
     M[:, 2] += np.array([width * .45, width * .4]) - pose["station"]

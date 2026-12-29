@@ -180,3 +180,4 @@ h3 { font-size:16px; font-weight:600; margin:18px 0 8px }
 .thumbs:empty { display:none } .asks:has(details[open]) { align-items:start }
 @media (max-width:860px) { .asks { grid-template-columns:minmax(0,1fr); gap:20px } }
 @media (max-width:560px) { .ask { padding:20px 18px } #watch { min-height:112px } .send { flex-direction:column; align-items:stretch; gap:14px } }
+.tools { display:flex; gap:8px }

@@ -33,7 +33,7 @@
 
         <div class="ask" id="ask-wrist" role="group" aria-labelledby="wrist-title">
           <div class="ask-head"><span class="num" aria-hidden="true">2</span><h2 id="wrist-title">Your wrist</h2><span class="tag-optional">optional</span></div>
-          <label class="drop" id="drop"><input type="file" id="photos" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif" aria-describedby="photo-help">
+          <label class="drop" id="drop"><input type="file" id="photos" multiple accept="image/*,.heic,.heif" aria-describedby="photo-help">
             <svg viewBox="0 0 300 170" role="img" aria-label="Drawing: a left forearm lying flat across the picture, back of the wrist facing the camera, with the hand partly visible on the right">
             <rect width="300" height="170" rx="8" fill="#dfe5ec"/>
             <path d="M0 52 C60 56 110 60 150 62 C175 60 196 48 226 44 C250 41 276 44 300 50 L300 132 C282 138 262 140 246 134 C226 124 200 112 152 110 C105 112 55 118 0 124 Z" fill="#d9ab8b"/>
@@ -43,7 +43,7 @@
             <path d="M10 26 V10 H26 M274 10 H290 V26 M290 144 V160 H274 M26 160 H10 V144" fill="none" stroke="#56606d" stroke-width="2.5"/>
           </svg>
             <span>Add photos of your wrist</span></label>
-          <p class="help" id="photo-help">Bare left wrist, its back facing the camera, part of the hand in view. No photo? You'll see an example wrist.</p>
+          <p class="help" id="photo-help">Any photo with your wrist in it works. Best is a bare wrist, close up and in good light. No photo? You'll see an example wrist.</p>
           <ul id="thumbs" class="thumbs" aria-label="Chosen photos"></ul>
           <details id="size">
             <summary>Type in your wrist size <small id="size-now"></small></summary>
@@ -114,8 +114,8 @@
     <h1 id="disc-title">Does the watch sit right on your wrist?</h1>
     <p class="lead" id="disc-text">Drag the watch to move it, or use the sliders.</p>
     <div id="own-wrist">
-      <div><h2 id="own-title"></h2><p class="help" id="own-help">The back of a bare left wrist, with part of the hand in view. For a video, film 3 to 10 seconds; I use its clearest stills.</p><p id="own-note" role="status"></p></div>
-      <label class="drop" id="own-drop"><input type="file" id="own-files" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/quicktime,video/webm" aria-describedby="own-help"><span id="own-label">Add photos or a video</span></label>
+      <div><h2 id="own-title"></h2><p class="help" id="own-help">Any photo with your wrist in it works. For a video, film 3 to 10 seconds; I use its clearest stills.</p><p id="own-note" role="status"></p></div>
+      <label class="drop" id="own-drop"><input type="file" id="own-files" multiple accept="image/*,.heic,.heif,video/mp4,video/quicktime,video/webm" aria-describedby="own-help"><span id="own-label">Add photos or a video</span></label>
     </div>
     <div id="previews"></div>
     <section class="bar" aria-labelledby="go-title">

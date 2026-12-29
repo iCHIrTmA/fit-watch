@@ -160,7 +160,7 @@ $("more").onsubmit = async e => {
 let kept = null;  // the placing done so far, for when the page is drawn again after a change
 let redraw = () => {};  // loads the previews again, once the drawn watch is ready to replace the plain disc
 const MOVES = [  // name, from, to, ends
-  ["Along the arm", -70, 40, "Elbow", "Hand"], ["Around the wrist", -45, 45, "Thumb side", "Little finger side"], ["Rotate", -25, 25, "Clockwise", "Counter-clockwise"]];
+  ["Along the arm", -70, 40, "Elbow", "Hand"], ["Around the wrist", -45, 45, "Down", "Up"], ["Rotate", -25, 25, "Clockwise", "Counter-clockwise"]];
 function previews(s) {
   const old = kept && kept.id === job && kept.sample === s.sample ? kept : null;  // the visitor's own photos replace the example ones
   const moves = {}, places = [], id = job, loads = [];
@@ -168,7 +168,7 @@ function previews(s) {
   let drawn = s.design_ready === s.design;
   $("go-title").textContent = s.sample ? s.average ? "See it on a wrist" : "See it at your size" : "See it on your wrist";
   $("disc-title").textContent = s.sample ? "Place the watch on the example wrist" : "Does the watch sit right on your wrist?";
-  $("disc-text").textContent = (s.sample ? `You added no photos, so this is someone else's arm, scaled to ${s.average ? "an average man's wrist, 7 inches (17.7 cm) around" : "your measurements"}. ` : "")
+  $("disc-text").textContent = (s.sample ? `${s.add_note ? "This is" : "You added no photos, so this is"} someone else's arm, scaled to ${s.average ? "an average man's wrist, 7 inches (17.7 cm) around" : "your measurements"}. ` : "")
     + "Drag the watch to move it, or use the sliders. Your pictures are rendered with the watch in this place.";
   const count = () => {
     const n = Object.keys(moves).length;
@@ -183,20 +183,18 @@ function previews(s) {
     if (!p.ok) {
       box.classList.add("off");
       body.append(el("p", { textContent: p.reason }));
-      if (p.can_force) body.append(el("button", { type: "button", textContent: "Use anyway", onclick: async e => {
-        e.target.disabled = true;
-        try { s.photos[i] = await post(`/${id}/photos/${i}/use`); box.replaceWith(card(i)); count(); }
-        catch (x) { say(x.message); e.target.disabled = false; }
-      } }));
       return box;
     }
-    let want = [...start];  // [around, along, rotate], as the server takes them
-    places[i] = want;
-    if (chosen) moves[i] = want;
+    let want = [...start], turned = want[2] > 90;  // [around, along, rotate], as the server takes them; turned = 180 degrees more
+    if (turned) want[2] -= 180;
+    const side = p.right ? -1 : 1;  // on a right arm the hand is on the left of the picture
+    const sent = () => [want[0], want[1], want[2] + (turned ? 180 : 0)];
+    places[i] = sent();
+    if (chosen) moves[i] = sent();
     // one request at a time, always ending on the latest position
-    let busy = false, have = url(want);
+    let busy = false, have = url(sent());
     const load = () => {
-      const next = url(want);
+      const next = url(sent());
       if (busy || next === have) return;
       busy = true; have = next;
       const pic = new Image();
@@ -206,40 +204,41 @@ function previews(s) {
     loads.push(load);
     const order = [1, 0, 2];  // slider -> place in want
     const sliders = MOVES.map(([label, min, max, a, b], k) => {
-      const flip = k === 2 ? -1 : 1;  // counter-clockwise is positive for the server; here right turns clockwise
-      const input = el("input", { type: "range", min, max, step: 1, value: flip * want[order[k]], ariaLabel: `${label}, ${name} ${i + 1}`,
+      const flip = k === 2 ? -1 : side;  // counter-clockwise is positive for the server; here right turns clockwise
+      const input = el("input", { type: "range", min: flip < 0 ? -max : min, max: flip < 0 ? -min : max, step: 1, value: flip * want[order[k]], ariaLabel: `${label}, ${name} ${i + 1}`,
         oninput: () => set(order[k], flip * +input.value) });
       return { input, flip, row: el("div", { className: "tilt" }, el("span", { className: "name", textContent: label }), input,
-        el("div", { className: "ends" }, el("span", { textContent: k === 2 ? b : a }), el("span", { textContent: k === 2 ? a : b }))) };
+        el("div", { className: "ends" }, el("span", { textContent: k === 2 || !k && side < 0 ? b : a }), el("span", { textContent: k === 2 || !k && side < 0 ? a : b }))) };
     });
     const grip = el("div", { className: "grip", title: "Drag the watch" });
     const place = () => {
-      grip.style.left = 45 + want[1] / 1.5 + "%";
-      grip.style.top = 50 - 18 * Math.sin((p.roll + want[0]) * Math.PI / 180) + "%";
+      grip.style.left = 45 + side * want[1] / 1.5 + "%";
+      grip.style.top = 50 - side * 18 * Math.sin((p.roll + want[0]) * Math.PI / 180) + "%";
       sliders.forEach(({ input, flip }, k) => { input.value = flip * want[order[k]]; });
-      reset.disabled = !want.some(Boolean);
+      reset.disabled = !turned && !want.some(Boolean);
     };
     const set = (k, v) => {
       const [, min, max] = MOVES[order.indexOf(k)];
       want = want.map((x, n) => n === k ? Math.round(Math.min(max, Math.max(min, v))) : x);
-      places[i] = want;
-      if (use.checked) moves[i] = want;
+      places[i] = sent();
+      if (use.checked) moves[i] = sent();
       place(); load();
     };
-    const reset = el("button", { type: "button", className: "reset", textContent: "Reset", ariaLabel: `Put the watch back, ${name} ${i + 1}`, onclick: () => [0, 1, 2].forEach(k => set(k, 0)) });
-    const use = el("input", { type: "checkbox", checked: chosen, onchange: () => { use.checked ? moves[i] = want : delete moves[i]; dim(); count(); } });
+    const reset = el("button", { type: "button", className: "reset", textContent: "Reset", ariaLabel: `Put the watch back, ${name} ${i + 1}`, onclick: () => { turned = false; [0, 1, 2].forEach(k => set(k, 0)); } });
+    const turn = el("button", { type: "button", className: "reset", textContent: "Turn round", ariaLabel: `Turn the watch upside down, ${name} ${i + 1}`, onclick: () => { turned = !turned; set(0, want[0]); } });
+    const use = el("input", { type: "checkbox", checked: chosen, onchange: () => { use.checked ? moves[i] = sent() : delete moves[i]; dim(); count(); } });
     const dim = () => { sliders.forEach(x => { x.input.disabled = !use.checked; }); box.classList.toggle("off", !use.checked); };
     let from = null;
     grip.onpointerdown = e => { if (!use.checked) return; e.preventDefault(); grip.setPointerCapture(e.pointerId); from = [e.clientX, e.clientY, ...want]; };
     grip.onpointermove = e => {
       if (!from) return;
       const mm = 150 / stage.clientWidth;  // the preview is 150 mm across
-      set(1, from[3] + (e.clientX - from[0]) * mm); set(0, from[2] - (e.clientY - from[1]) * mm * 2.2);
+      set(1, from[3] + side * (e.clientX - from[0]) * mm); set(0, from[2] - side * (e.clientY - from[1]) * mm * 2.2);
     };
     grip.onpointerup = grip.onpointercancel = () => { from = null; };
     stage.append(grip);
-    if (p.forced) body.append(el("p", { className: "help", textContent: "The angle is a guess for this photo, so check the watch." }));
-    body.append(el("div", { className: "pick" }, el("label", {}, use, `Use ${name} ${i + 1}`), reset), ...sliders.map(x => x.row));
+    if (p.guess) body.append(el("p", { className: "help", textContent: p.guess }));
+    body.append(el("div", { className: "pick" }, el("label", {}, use, `Use ${name} ${i + 1}`), el("span", { className: "tools" }, turn, reset)), ...sliders.map(x => x.row));
     place(); dim();
     return box;
   };
