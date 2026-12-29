@@ -311,7 +311,10 @@ def check_design(img, out, spec):
         print("warning: dial rejected:", d)
         return False
     if re.fullmatch(r"#[0-9a-fA-F]{6}", d["strap_hex"] or ""):
-        spec["strap"]["hex"] = d["strap_hex"]
+        c = [int(d["strap_hex"][i:i + 2], 16) for i in (1, 3, 5)]
+        grey = max(c) - min(c) < .15 * max(max(c), 1)
+        if not (grey and re.search("green|blue|navy|brown|tan|red|burgundy|orange|yellow|beige", (spec["strap"].get("color") or "").lower())):
+            spec["strap"]["hex"] = d["strap_hex"]  # a grey reading of a coloured strap comes from a photo with another strap
     return True
 
 
@@ -666,8 +669,9 @@ def refine(query, spec, old_dir, text, uploads, out):
     if details:
         pages.insert(0, {"url": "typed by visitor", "markdown": details, "og": None, "own": True})
     typed = LINK.sub(" ", query).strip()
-    name = typed or next((p["title"] for p in pages if p.get("title")), None)
-    if not spec:
+    name = next((p["title"] for p in pages if p.get("title")), None) or typed or None
+    sent = any(p["url"].startswith("http") and "title" not in p for p in pages)  # a page, not a video
+    if not spec and not sent:
         if uploads or (shots and not pages):
             d = _ask_images([im for _, im in (uploads or shots)[:3]], IDENTIFY_PROMPT, IDENTIFY_SCHEMA, 900)
             if not d["watch"] and not shots:
@@ -680,11 +684,20 @@ def refine(query, spec, old_dir, text, uploads, out):
                 pass
 
     if pages:
-        prior = [{"url": "earlier result, may be wrong", "markdown": json.dumps({k: v for k, v in spec.items() if k not in spec["estimated_fields"]})}] if spec else []
-        new = extract(pages + prior, " ".join(filter(None, (name, details))) or "the watch on the pages")
+        own = any(p.get("own") and p["url"].startswith("http") for p in pages)
+        prior = [{"url": "earlier result, may be wrong", "markdown": json.dumps({k: v for k, v in spec.items() if k not in spec["estimated_fields"]})}] if spec and not own else []
+        first = " ".join(filter(None, (name, details)))
+        # what the visitor links to is the watch they mean, even when the name typed first says otherwise
+        new = extract(pages + prior, f"the watch that the pages marked sent_by_visitor are about. The name typed earlier may be wrong: {first!r}. {details}"
+                      if own else first or "the watch on the pages")
         found = new.pop("found")
         if found and not spec:
             pages += fill_gaps(new, name)
+        code = lambda x: re.sub(r"[^a-z0-9]", "", (x or "").lower())
+        differ = lambda k: code(new[k]) and code(spec[k]) and code(new[k]) not in code(spec[k]) and code(spec[k]) not in code(new[k])
+        if spec and found and own and (differ("brand") or differ("reference")):
+            fill_gaps(new, name)  # another watch than before: nothing of the old one applies
+            spec = old_dir = None
         if spec:
             old = json.loads(json.dumps(spec))
             for k in old["estimated_fields"]:
