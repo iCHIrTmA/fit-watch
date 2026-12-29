@@ -165,7 +165,7 @@ def render(*args, **kw):
 def design(spec, watch_dir, png):
     """A straight product picture of the modelled watch, for the visitor to check before rendering."""
     _session.key = None  # this replaces the scene
-    wm.studio(spec, watch_dir, png, 640, 24, front=True)
+    wm.studio(spec, watch_dir, png, 640, 24, front=True, cut=png[:-4] + "_cut.png")
 
 
 def warm():

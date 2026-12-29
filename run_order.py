@@ -49,7 +49,7 @@ def main():
         print(f"{Path(path).stem}: roll {pose['roll']:.0f} (base {pose['base_roll']:.1f} from {pose['roll_source']}), {pose['seconds']:.1f}s")
         if a.preview:
             Path(a.out).mkdir(parents=True, exist_ok=True)
-            Image.fromarray(disc_roll.preview(rgb, pose, radius=spec["case_diameter_mm"] / 2)).save(Path(a.out) / f"preview_{Path(path).stem}.jpg", quality=90)
+            Image.fromarray(disc_roll.draw_watch(rgb, pose, 900, spec)).save(Path(a.out) / f"preview_{Path(path).stem}.jpg", quality=90)
     print(f"watch lookup {t1 - t0:.1f}s   load + pose {t2 - t1:.1f}s for {len(a.photos)} photos")
     if a.preview or not good:
         return

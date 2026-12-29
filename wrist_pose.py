@@ -123,7 +123,8 @@ def line(s, y):
 
 
 def forearm(mask, wrist_mm, hand_xy, hole=None):
-    """Forearm direction (toward the hand), the watch station, and the two edges there (px)."""
+    """Forearm direction (toward the hand), the watch station, the half width there (px), and how much
+    it grows per px toward the hand."""
     ys, xs = np.nonzero(mask)
     p = np.c_[xs, ys].astype(float)
     mu = p.mean(0)
@@ -153,7 +154,7 @@ def forearm(mask, wrist_mm, hand_xy, hole=None):
         mu = mu + station * d + mid * nrm
         d = d + slope * nrm
         d /= np.linalg.norm(d)
-    return d, mu, (b[0] - a[0]) / 2
+    return d, mu, (b[0] - a[0]) / 2, (b[1] - a[1]) / 2
 
 
 # ---------- roll ----------
@@ -279,7 +280,7 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, disc_pick=False, roll=
     if not votes:
         raise PoseError("No hand found. Please keep part of the hand in the photo.")
     hand = np.median([q[1] for _, q, _ in votes], axis=0)
-    d, station, half_px = forearm(mask, 2 * a, hand, None if hole is None else hole * k)
+    d, station, half_px, taper = forearm(mask, 2 * a, hand, None if hole is None else hole * k)
 
     fs, c = f * k, np.array([w, h]) * k / 2
     along = np.array([d[0], -d[1], 0])
@@ -288,7 +289,7 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, disc_pick=False, roll=
     axis = along * np.cos(np.radians(SLOPE)) - np.array([0, 0, 1]) * np.sin(np.radians(SLOPE))
     pose = {"f_px": f, "size": (w, h), "scale_source": source, "station": station / k, "mask": mask, "half_px": half_px / k,
             "wrist": {"half_width": a, "half_depth": b, "exponent": EXPONENT, "sink": SINK, "strap_gap": .4},
-            "geom": dict(axis=axis, view=view, station=station, half_px=half_px, d=d, f=fs, c=c)}
+            "geom": dict(taper=taper, axis=axis, view=view, station=station, half_px=half_px, d=d, f=fs, c=c)}
     how = "given"
     if roll is None:
         try:
@@ -309,16 +310,32 @@ def estimate(rgb, f, circumference_mm=None, flat_mm=None, disc_pick=False, roll=
     return pose
 
 
-def retilt(pose, tilt):
-    """The same pose with another visitor tilt (fast: no photo analysis)."""
-    g, w = pose["geom"], pose["wrist"]
+def retilt(pose, tilt, shift=0.0, twist=0.0):
+    """The same pose with the visitor's corrections (fast: no photo analysis).
+
+    tilt (deg) turns the watch around the wrist, shift (mm) moves it along the arm, + toward the hand,
+    twist (deg) turns it on the skin, + counter-clockwise as seen from outside.
+    """
+    g = pose["geom"]
+    w = pose.get("measured_wrist") or pose["wrist"]
+    a, b = w["half_width"], w["half_depth"]
     roll = float(np.clip(pose["base_roll"] + tilt, -85, 85))
     v, u = frame(g["axis"], g["view"])
     Z = np.cos(np.radians(roll)) * v + np.sin(np.radians(roll)) * u
-    C = solve(g["axis"], Z, g["station"], g["half_px"], g["d"], g["f"], g["c"], w["half_width"], w["half_depth"])
-    t = C + Z * (w["half_depth"] - w["sink"])
-    return {**pose, "R": np.c_[g["axis"], np.cross(Z, g["axis"]), Z], "t": t, "roll": roll, "tilt": float(tilt),
-            "px_per_mm": pose["f_px"] / -t[2]}
+    C = solve(g["axis"], Z, g["station"], g["half_px"], g["d"], g["f"], g["c"], a, b)
+    if shift:
+        # the arm gets thicker or thinner along the way: keep its real thickness there, so the strap still meets its edges
+        C2 = C + g["axis"] * shift
+        along = (project(C2, g["f"], 2 * g["c"])[0] - project(C, g["f"], 2 * g["c"])[0]) @ g["d"]
+        k = float(np.clip((g["half_px"] + g["taper"] * along) / g["half_px"] * C2[2] / C[2], .8, 1.35))
+        C, a, b = C2, round(a * k, 2), round(b * k, 2)
+    R = np.c_[g["axis"], np.cross(Z, g["axis"]), Z]
+    if twist:
+        c, s = np.cos(np.radians(twist)), np.sin(np.radians(twist))
+        R = R @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    t = C + Z * (b - w["sink"])
+    return {**pose, "R": R, "t": t, "roll": roll, "tilt": float(tilt), "shift": float(shift), "twist": float(twist),
+            "measured_wrist": w, "wrist": {**w, "half_width": a, "half_depth": b}, "px_per_mm": pose["f_px"] / -t[2]}
 
 
 def project(P, f, size):

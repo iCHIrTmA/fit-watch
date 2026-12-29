@@ -19,8 +19,11 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 
+import cv2
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -49,7 +52,8 @@ MAX_PIXELS = 60_000_000
 KEEP_HOURS, LIVE_HOURS = 24, 1
 MAX_OPEN = 6            # orders being analysed or rendered, or waiting for it
 MAX_LIVE = 8            # orders whose photos are held in memory
-TILT = 45
+LIMITS = (45, -70, 40, 25)  # visitor corrections: turn around the wrist (deg), along the arm (mm, from and to), rotate (deg)
+SAMPLE_ROLL = {"wrist1": 35, "wrist2": 25}  # deg, set by eye: the hand landmarks scatter by 15 deg on these
 
 live = {}               # job id -> {"photos": [(rgb, f, pose)], "touched": time, "done": pictures were made}
 lock = threading.RLock()
@@ -253,6 +257,9 @@ def analyse(jid, text, paths, own, circ, flat):
             watch = ex.submit(find_watch, jid, text, own, folder)
             t = time.time()
             found = agent.analyse(wrists, circ, flat)
+            if not paths:
+                found = [(rgb, f, p if isinstance(p, Exception) else wrist_pose.retilt({**p, "base_roll": SAMPLE_ROLL.get(w.stem, p["base_roll"])}, 0))
+                         for w, (rgb, f, p) in zip(wrists, found)]
             add_time(jid, "wrist analysis", time.time() - t)
             spec = watch.result()
         with lock:
@@ -490,8 +497,24 @@ def live_photo(jid, i):
         return s, v["photos"][i]
 
 
+def move(pose, tilt=0.0, shift=0.0, twist=0.0):
+    """The pose with the visitor's corrections, which are checked here."""
+    turn, back, ahead, rotate = LIMITS
+    if not (-turn <= tilt <= turn and back <= shift <= ahead and -rotate <= twist <= rotate):
+        raise HTTPException(422, "The watch can't be moved that far.")
+    return wrist_pose.retilt(pose, tilt, shift, twist)
+
+
+@lru_cache(8)
+def cutout(png):
+    """The design picture without background, for the preview: (RGBA, matrix mm -> px, height of that plane)."""
+    where = json.loads(Path(png).with_suffix(".json").read_text())
+    with Image.open(png) as im:
+        return np.array(im.convert("RGBA")), cv2.getPerspectiveTransform(np.float32(where["mm"]), np.float32(where["px"])), where["z"]
+
+
 @app.get("/api/orders/{jid}/preview/{i}.jpg")
-def preview(jid: str, i: int, tilt: float = 0):
+def preview(jid: str, i: int, tilt: float = 0, shift: float = 0, twist: float = 0):
     s, (rgb, _, pose) = live_photo(jid, i)
     if rgb is None:
         raise HTTPException(404, "No preview.")
@@ -499,9 +522,9 @@ def preview(jid: str, i: int, tilt: float = 0):
         im = Image.fromarray(rgb)
         im.thumbnail((720, 720))
     else:
-        if not -TILT <= tilt <= TILT:
-            raise HTTPException(422, "Tilt out of range.")
-        im = Image.fromarray(disc_roll.preview(rgb, wrist_pose.retilt(pose, tilt), 720, s["spec"]["case_diameter_mm"] / 2))
+        cut = JOBS / jid / f"design{s['design']}_cut.png"
+        cut = cutout(str(cut)) if s.get("design_ready") == s["design"] and cut.with_suffix(".json").exists() else None
+        im = Image.fromarray(disc_roll.draw_watch(rgb, move(pose, tilt, shift, twist), 720, s["spec"], cut))
     b = io.BytesIO()
     im.save(b, "JPEG", quality=84)
     return Response(b.getvalue(), media_type="image/jpeg")
@@ -534,8 +557,8 @@ def measurements(jid):
 async def start_render(jid: str, request: Request):
     try:
         body = await request.json()
-        tilts = {int(k): float(v) for k, v in body["tilts"].items()}
-        assert tilts and all(-TILT <= v <= TILT for v in tilts.values())
+        moves = {int(k): [float(x) for x in v] for k, v in body["moves"].items()}  # photo -> [tilt, shift, twist]
+        assert moves and all(len(v) == 3 for v in moves.values())
     except Exception:
         raise HTTPException(422, "Choose at least one photo.")
     with lock:
@@ -543,12 +566,16 @@ async def start_render(jid: str, request: Request):
         if s["stage"] != "preview" or jid not in live:
             raise HTTPException(409, "This order can't be rendered any more.")
         photos = live[jid]["photos"]
-        if any(not 0 <= i < len(photos) or isinstance(photos[i][2], Exception) for i in tilts):
+        if any(not 0 <= i < len(photos) or isinstance(photos[i][2], Exception) for i in moves):
             raise HTTPException(422, "One of the chosen photos can't be used.")
-        chosen = [(photos[i][0], wrist_pose.retilt(photos[i][2], tilts[i])) for i in sorted(tilts)]
+        chosen = [(photos[i][0], move(photos[i][2], *moves[i])) for i in sorted(moves)]
+        for i, (rgb, pose) in zip(sorted(moves), chosen):
+            x, y = wrist_pose.project(pose["t"], pose["f_px"], pose["size"])[0]
+            if not (0 < x < rgb.shape[1] and 0 < y < rgb.shape[0]):
+                raise HTTPException(422, f"On photo {i + 1} the watch is outside the picture. Move it back a little.")
         if not (Path(s["watch_dir"]) / "dial.png").exists():
             raise HTTPException(409, "There is no picture of this watch's dial yet.")
-        update(jid, stage="queued", chosen=len(chosen), images=[], tilts=tilts)
+        update(jid, stage="queued", chosen=len(chosen), images=[], moves=moves)
     rendering.submit(render, jid, chosen)
     return {"ok": True}
 

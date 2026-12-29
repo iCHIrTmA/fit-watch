@@ -560,8 +560,9 @@ def area_light(loc, target, size, watts, color=(1, 1, 1)):
     return ob
 
 
-def studio(spec, watch_dir, png, size=1200, samples=96, front=False):
-    """Render a product shot, three-quarter or almost straight on. Returns (build seconds, render seconds)."""
+def studio(spec, watch_dir, png, size=1200, samples=96, front=False, cut=None):
+    """Render a product shot, three-quarter or almost straight on. Returns (build seconds, render seconds).
+    cut: also save the watch without its background there, and beside it (.json) where its millimetres are."""
     t = time.time()
     sc = reset_scene(samples)
     build_watch(spec, watch_dir)
@@ -614,10 +615,25 @@ def studio(spec, watch_dir, png, size=1200, samples=96, front=False):
 
     sc.render.resolution_x = sc.render.resolution_y = size
     Path(png).parent.mkdir(parents=True, exist_ok=True)
-    sc.render.filepath = str(Path(png).resolve())
+    sc.render.filepath = str(Path(cut or png).resolve())
+    if cut:
+        sc.render.film_transparent = True
+        sc.render.image_settings.color_mode = "RGBA"
+        bpy.context.view_layer.update()
+        from bpy_extras.object_utils import world_to_camera_view
+        z = .65 * spec["thickness_mm"]
+        spots = [(x, y) for x in (-20, 20) for y in (-20, 20)]
+        q = [world_to_camera_view(sc, ob, Vector((x, y, z))) for x, y in spots]
+        Path(cut).with_suffix(".json").write_text(json.dumps({"z": z, "mm": spots, "px": [(p.x * size, (1 - p.y) * size) for p in q]}))
     built = time.time() - t
     t = time.time()
     bpy.ops.render.render(write_still=True)
+    if cut:
+        from PIL import Image
+        im = Image.open(cut).convert("RGBA")
+        back = Image.new("RGBA", im.size, (215, 216, 218, 255))
+        back.alpha_composite(im)
+        back.convert("RGB").save(png)
     return built, time.time() - t
 
 

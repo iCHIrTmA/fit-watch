@@ -62,10 +62,92 @@ def crop_view(rgb, pose, width=560):
     return cv2.warpAffine(rgb, M, (width, int(width * .8)), flags=cv2.INTER_AREA, borderValue=(170, 165, 155))
 
 
+def view_matrix(pose, width):
+    """Photo -> preview picture: arm level, 150 mm across, always framed on the measured spot so it doesn't move with the watch."""
+    d = pose["geom"]["d"]
+    k = pose["half_px"] / (pose.get("measured_wrist") or pose["wrist"])["half_width"]
+    M = cv2.getRotationMatrix2D(tuple(map(float, pose["station"])), float(np.degrees(np.arctan2(d[1], d[0]))), width / (150 * k))
+    M[:, 2] += np.array([width * .45, width * .4]) - pose["station"]
+    return M
+
+
+def draw_watch(rgb, pose, width=720, spec=None, cut=None):
+    """Quick picture of the watch in place: the drawn design (cut = its picture without background and where its millimetres
+    are), or a plain disc while there is none, with a strap around the arm."""
+    spec = spec or {"case_diameter_mm": 2 * RADIUS, "lug_to_lug_mm": 47, "lug_width_mm": 20, "thickness_mm": 9}
+    M, size = view_matrix(pose, width), (width, int(width * .8))
+    out = cv2.warpAffine(rgb, M, size, flags=cv2.INTER_AREA if M[0, 0] < 1 else cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    R, t, f, w = pose["R"], pose["t"], pose["f_px"], pose["wrist"]
+    (W, H), S = pose["size"], 16
+
+    def px(P):
+        P = np.atleast_2d(P) @ R.T + t
+        return np.c_[W / 2 - f * P[:, 0] / P[:, 2], H / 2 + f * P[:, 1] / P[:, 2]] @ M[:, :2].T + M[:, 2]
+    fill = lambda im, q, col: cv2.fillPoly(im, [np.round(q * S).astype(np.int32)], col, cv2.LINE_AA, 4)
+    r, half, lug, thick = spec["case_diameter_mm"] / 2, spec["lug_to_lug_mm"] / 2, spec["lug_width_mm"] / 2, spec["thickness_mm"]
+    ring = np.linspace(0, 2 * np.pi, 121)[:-1]
+    circle = lambda r, z: np.c_[r * np.cos(ring), r * np.sin(ring), np.full(120, z)]
+    grid = np.array([[x, y] for x in (-20, 20) for y in (-20, 20)], np.float32)
+
+    strap = np.array([92, 92, 96.0])
+    colour = (spec.get("strap") or {}).get("hex")
+    if colour:
+        strap = np.array([int(colour[i:i + 2], 16) for i in (1, 3, 5)], float)
+    if cut:
+        pic, plane, z = cut  # RGBA, 3x3 matrix mm -> picture, height of that plane
+        ends = [(plane @ [x, s * (half + 1.5), 1]) for x in np.linspace(-lug * .6, lug * .6, 9) for s in (-1, 1)]
+        ends = np.array([pic[int(np.clip(q[1] / q[2], 0, pic.shape[0] - 1)), int(np.clip(q[0] / q[2], 0, pic.shape[1] - 1))] for q in ends])
+        if not colour and (ends[:, 3] > 200).sum() > 3:
+            strap = np.median(ends[ends[:, 3] > 200, :3], axis=0)
+
+    # soft shadow on the skin
+    sh = np.zeros(size[::-1], np.float32)
+    cv2.fillPoly(sh, [np.round(px(circle(r + 1.5, 0) - [0, 1.5, 0]) * S).astype(np.int32)], 1, cv2.LINE_AA, 4)
+    sh = cv2.GaussianBlur(sh, (0, 0), width / 120)[..., None]
+    out = (out * (1 - .45 * sh)).astype(np.uint8)
+
+    # strap: from the lugs down onto the wrist and around it, as far as the camera sees
+    from wrist_pose import section_curve
+    c = section_curve(w["half_width"] + 2, w["half_depth"] + 2, w["exponent"], 360) + [0, w["sink"] - w["half_depth"]]
+    n = np.roll(c, -1, 0) - np.roll(c, 1, 0)
+    n = np.c_[n[:, 1], -n[:, 0]] / np.linalg.norm(n, axis=1)[:, None]
+    for s in (-1, 1):
+        o = np.flatnonzero((c[:, 0] * s > min(half - 1, w["half_width"] - 2)) | ((c[:, 1] < -w["half_depth"]) & (c[:, 0] * s > 0)))
+        o = o[np.argsort(-c[o, 1])]
+        path = np.r_[[[s * (half - 3), .3 * thick]], c[o]]
+        nor = np.r_[[[0, 1]], n[o]]
+        for i in range(len(path) - 1):
+            P = np.array([[x, *path[i + k]] for x, k in ((-lug, 0), (lug, 0), (lug, 1), (-lug, 1))])
+            N = R @ [0, *nor[i]]
+            face = N @ (-(R @ P.mean(0) + t)) / np.linalg.norm(R @ P.mean(0) + t)
+            if face > .02:
+                fill(out, px(P), tuple(map(float, strap * (.55 + .45 * face))))
+
+    low, top = px(circle(r * .97, .12 * thick)), px(circle(r, .7 * thick))
+    fill(out, cv2.convexHull(np.r_[low, top].astype(np.float32))[:, 0], (96, 97, 101) if cut else (70, 72, 78))
+    if cut:
+        to = cv2.getPerspectiveTransform(grid, px(np.c_[grid, np.full(4, z)]).astype(np.float32))
+        T = to @ np.linalg.inv(plane)
+        a = pic.astype(np.float32) / 255
+        yy = np.mgrid[0:pic.shape[0], 0:pic.shape[1]][::-1].reshape(2, -1)
+        mm = np.linalg.inv(plane) @ np.r_[yy, np.ones((1, yy.shape[1]))]
+        alpha = a[..., 3] * (np.abs(mm[1] / mm[2]) < half + .3).reshape(pic.shape[:2])
+        a = np.dstack([a[..., :3] * alpha[..., None], alpha]).astype(np.float32)
+        k = max(np.sqrt(abs(np.linalg.det(T[:2, :2]))), .2)
+        if k < .8:
+            a = cv2.GaussianBlur(a, (0, 0), .4 / k)
+        a = cv2.warpPerspective(a, T, size, flags=cv2.INTER_LINEAR)
+        out = (out * (1 - a[..., 3:]) + 255 * a[..., :3]).clip(0, 255).astype(np.uint8)
+    else:
+        fill(out, top, (205, 207, 212))
+        for q in (.93, .5):
+            cv2.polylines(out, [np.round(px(circle(r * q, .7 * thick)) * S).astype(np.int32)], True, (120, 122, 128), 1, cv2.LINE_AA, 4)
+    return out
+
+
 def pictures(rgb, pose_at, rolls, shift=0.0):
     """pose_at(roll) -> pose. All views share the crop of the middle candidate."""
-    ref = pose_at(30)
-    return [crop_view(draw(rgb, pose_at(r), shift), ref) for r in rolls]
+    return [draw_watch(rgb, pose_at(r), 640) for r in rolls]
 
 
 def ask(images, rolls, rng, **kw):
@@ -93,11 +175,6 @@ def estimate_roll(rgb, pose_at, timeout=15):
         return ask(pictures(rgb, pose_at, CANDIDATES), CANDIDATES, np.random.default_rng(), effort="low", timeout=timeout)[0]
     except (KeyError, ValueError) as e:
         raise gateway.GatewayError(f"unusable disc comparison: {e}")
-
-
-def preview(rgb, pose, width=900, radius=RADIUS):
-    """Quick picture of the disc at the current roll, for adjusting the tilt before rendering."""
-    return crop_view(draw(rgb, pose, radius=radius), pose, width)
 
 
 def test(path, circ, control):

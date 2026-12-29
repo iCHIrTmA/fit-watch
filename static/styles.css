@@ -51,6 +51,15 @@ progress { width:100%; max-width:520px; height:10px; accent-color:var(--blue) }
 .shot { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden }
 .shot img { display:block; width:100%; aspect-ratio:5/4; object-fit:cover; background:var(--line) }
 .shot.off img { opacity:.4 }
+.stage { position:relative; overflow:hidden }
+.stage img { user-select:none; -webkit-user-select:none }
+.grip { position:absolute; width:42%; aspect-ratio:1; transform:translate(-50%,-50%); border-radius:50%; cursor:grab; touch-action:none }
+.grip:active { cursor:grabbing }
+.stage:hover .grip { outline:2px dashed rgb(255 255 255 / .85); box-shadow:0 0 0 2px rgb(20 30 60 / .35) }
+.off .grip { display:none }
+.pick { display:flex; justify-content:space-between; align-items:center; gap:12px }
+.reset { padding:5px 12px; font-size:14px }
+.tilt .name { font-size:14px; font-weight:600 }
 .shot .body { padding:12px 16px 14px }
 .shot label { display:flex; align-items:center; gap:8px; font-weight:400 }
 .shot .tilt { display:block; margin-top:10px }

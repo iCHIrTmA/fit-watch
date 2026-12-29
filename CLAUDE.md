@@ -195,6 +195,15 @@ The page defaults to inches (both boxes; cm and mm when switched), so the placeh
 pose code with the visitor's measurements, so the watch comes out at the right size. The order has `sample: true` and the page
 says it is an example wrist. If the folder is empty, the app asks for a photo.
 
+### Placing the watch (Dec 29)
+
+- The preview draws the real watch (`disc_roll.draw_watch`: the design picture without background, warped onto the wrist, plus a strap). Every
+  visitor can move it, on example wrists too: along the arm (`shift`, mm), around the wrist (`tilt`), rotate (`twist`), by dragging or
+  sliders. `wrist_pose.retilt` applies the same three numbers to preview and render; the limits are `app.LIMITS`.
+- The arm's direction in the photo is measured well: photos turned by 0-330 deg give the same placement. The roll around the wrist still scatters
+  by 15-30 deg against the coins. Five Claude picks per photo with the new preview pictures all lean toward the camera and are no better.
+- The example photos have their roll set by eye (`SAMPLE_ROLL`), and their skin is retouched for privacy (paler, marks on the hand evened out).
+
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
 Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.

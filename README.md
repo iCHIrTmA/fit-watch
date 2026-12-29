@@ -16,7 +16,7 @@ Built for the Fly.io Hack-mas hackathon. It is a prototype: the pictures are ren
    Or type in the distance around your wrist or its width across the top. Both are optional: without
    photos you see the watch on an example wrist scaled to your size, and without a size it uses an average man's wrist (7 inches, 17.7 cm, around).
 3. **Check the watch and the angle.** You see the 3D watch before anything is rendered. If it isn't right, add links, pictures, a
-   YouTube video or details such as "green dial, 38 mm". A disc on each photo shows how the watch will lie; tilt it if needed.
+   YouTube video or details such as "green dial, 38 mm". The preview shows it on your wrist: drag it, or use the sliders to move, turn and rotate it.
 4. **Get 10 pictures**, a fit verdict, the spec sheet and a chat about the watch. You can still correct the watch and render again.
 
 fit-watch never draws a blank watch. If it can't find the exact version, it shows the closest one and says so. If it finds no clear
