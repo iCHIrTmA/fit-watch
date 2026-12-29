@@ -304,6 +304,13 @@ for every job and show them in a debug panel.
 - YouTube: title, description/transcript, cover and the three frames at `i.ytimg.com/vi/<id>/maxres1-3.jpg`. The video is not downloaded.
 - Without Firecrawl credit, links are read directly; searching by name is not possible. Without Anthropic, only cached watches work.
 
+### Reading whole product pages (Dec 29)
+
+- Scrape with `onlyMainContent: False`: "main content" drops folded sections, which is where makers keep technical data (Omega).
+- `readable` keeps every passage about sizes however far down it is; `hidden_facts` adds JSON-LD and script data; title and address count too.
+- Sizes a pasted page lacks are searched for on the web (`fill_gaps`) before anything is estimated or asked.
+- Some makers' servers (Omega, Hamilton) never answer the Sprite directly: after one timeout, stop trying.
+
 ## 10. Safeguards (public demo)
 
 Per-IP rate limit (10 orders/hour), daily global cap, Sprite spend limit,

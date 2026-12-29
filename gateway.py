@@ -67,9 +67,10 @@ def search_images(query, limit=10):
 
 
 def scrape(url):
-    """1 credit. Returns {'markdown': ..., 'metadata': ...}."""
+    """1 credit. Returns {'markdown': ..., 'rawHtml': ..., 'metadata': ...}. The whole page: "main content only" drops
+    folded sections, which is where shops keep the technical data."""
     d = _post("firecrawl", "/v2/scrape",
-              {"url": url, "formats": ["markdown"], "onlyMainContent": True}, 60)
+              {"url": url, "formats": ["markdown", "rawHtml"], "onlyMainContent": False}, 60)
     return d["data"]
 
 
