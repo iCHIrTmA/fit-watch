@@ -236,6 +236,11 @@ says it is an example wrist. If the folder is empty, the app asks for a photo.
 - Every waiting state shows one inline SVG (`.clock` in `index.html`, copied by `clockCopy`), inspired by the Credor Eichi II (user's choice): white dial in a soft halo (no strap, lugs or crown), blue
   markers, crescent on the seconds hand, no brand name. CSS turns the seconds hand once in 60 s without ticking; the other hands move at true speed.
 
+### Page look (Dec 30)
+
+- User's choice: minimal and dreamy, matched to the loading watch. White porcelain, thin lines in `--blue` (#23408e, which also colours the watch), its periwinkle halo
+  (`--halo`) instead of borders. The same watch runs in the first page's `.hero`. Watch (white) and wrist (blue-tinted) stay two clearly separate panels.
+
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
 Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.

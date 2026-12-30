@@ -107,7 +107,7 @@ const clockCopy = n => {  // with its own gradients: those of a hidden drawing d
   for (const g of c.querySelectorAll("defs > *")) { for (const k of ["fill", "stroke"]) c.querySelector(`[${k}="url(#${g.id})"]`)?.setAttribute(k, `url(#${g.id}${n})`); g.id += n; }
   return c;
 };
-$("design-wait").prepend(clockCopy(2)); $("film-go").after(clockCopy(3));
+$("design-wait").prepend(clockCopy(2)); $("film-go").after(clockCopy(3)); document.querySelector(".hero").append(clockCopy(4));
 function show(s) {
   if (s.spec && s.fit) panel(s);
   more(s);
@@ -310,7 +310,7 @@ function film(s) {
   $("film-text").textContent = ready ? "3 seconds, on the example wrist." : state === "waiting" ? "Waiting for its turn. New pictures go first."
     : busy ? "Rendering the watch from every angle. You can keep looking at the pictures." : state === "failed" ? "The video didn't work this time. Please try again."
     : "A 3 second video of the watch on a moving wrist. It takes about a minute.";
-  $("film-bar").hidden = $("film").querySelector(".clock").hidden = !busy;
+  $("film-bar").hidden = !busy; $("film").querySelector(".clock").toggleAttribute("hidden", !busy);  // a drawing has no .hidden
   state === "working" ? ($("film-bar").value = s.video.done) : $("film-bar").removeAttribute("value");
   $("film-go").hidden = busy || ready; $("film-go").disabled = false;
   v.hidden = $("film-save").hidden = !ready;
