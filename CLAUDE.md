@@ -241,6 +241,12 @@ says it is an example wrist. If the folder is empty, the app asks for a photo.
 - User's choice: minimal and dreamy, matched to the loading watch. White porcelain, thin lines in `--blue` (#23408e, which also colours the watch), its periwinkle halo
   (`--halo`) instead of borders. The same watch runs in the first page's `.hero`. Watch (white) and wrist (blue-tinted) stay two clearly separate panels.
 
+### Demo watch (Dec 30)
+
+- The recorded demo uses the Credor Eichi II (`https://www.credor.com/en/lineup/detail/?no=GBLT999`). Its saved look (`data/watches/GBLT999-DEB6C0ED`) is tuned by hand and
+  `pinned`: the automatic one came from a 560 px photo, with a blob for the crescent and a dotted seconds hand. Now from the page's 1000 px front photo.
+- Known weakness of `dial_texture.build`: a blue logo can be taken for extra hands (it did here), and thin hand tips and specks stay in the texture.
+
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
 Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.
