@@ -86,7 +86,7 @@ FACE_PROMPT = """This is a photo of one wristwatch. Give the circle of its round
 center_x as a fraction of the image width, center_y as a fraction of the image height, radius as a fraction of the image WIDTH."""
 PARTS_SCHEMA = _obj({
     "reasoning": {"type": "string"}, "dial_circle": {"type": "integer"}, "bezel_circle": {"type": "integer"},
-    "bezel": {"type": "string", "enum": ["plain", "printed_dark", "printed_metal"]},
+    "bezel": {"type": "string", "enum": ["plain", "fluted", "printed_dark", "printed_metal"]},
     "pushers": {"type": "boolean"}, "crown": {"type": "string", "enum": ["onion", "straight"]}, "subdials": {"type": "boolean"}})
 PARTS_PROMPT = """Both pictures show the same wristwatch. In the second, circles found by edge detection are drawn and numbered \
 from the inside out. Say in reasoning what each circle follows, then choose:
@@ -94,7 +94,7 @@ dial_circle: where the dial ends and metal begins: just outside the minute track
 belongs to the dial. Narrow rings outside it, which are the raised edge of the crystal or its metal seat, are not dial: when two \
 circles fit, take the INNER one, as long as no mark or print of the dial lies outside it. bezel_circle: the outer edge of the round bezel, where the case and lugs begin; if the bezel is the \
 widest round part, its outermost edge. When two circles fit this, take the outer one.
-bezel: plain = metal without numbers or marks; printed_dark = a black or coloured ceramic or aluminium ring with numbers or \
+bezel: plain = smooth metal without numbers or marks; fluted = metal cut with ridges, flutes, notches or screws all round, without numbers; printed_dark = a black or coloured ceramic or aluminium ring with numbers or \
 marks; printed_metal = metal with engraved or painted numbers or marks.
 pushers: chronograph buttons beside the crown. crown: onion = rounded and deeply fluted like an onion, straight = a cylinder.
 subdials: small dials inside the main dial, other than a date window."""
@@ -364,7 +364,7 @@ def measure_face(img, crown_left=False):
     edge = photo_shape.case_radius(mask, c, bezel, crown_left) if mask is not None else None
     if edge and not .9 * bezel < edge < 1.75 * dial:
         edge = None
-    if edge and p["bezel"] == "plain":  # rings on the crystal are easily taken for the bezel; the outline is certain
+    if edge and p["bezel"] in ("plain", "fluted"):  # rings on the crystal are easily taken for the bezel; the outline is certain
         bezel = edge * photo_shape.EDGE
     elif edge:  # the picture of a printed bezel must not reach past the case
         bezel = min(bezel, 1.03 * edge)
@@ -374,7 +374,7 @@ def measure_face(img, crown_left=False):
     return p | {"bezel_circle": (*c, bezel), "dial_circle": (*c, dial), "edge": edge, "mask": mask}
 
 
-PARTS = ("dial.png", "bezel.png", "hands.json", "strap.png")
+PARTS = ("dial.png", "bezel.png", "hands.json", "strap.png", "mask.png")
 
 
 def check_design(img, out, spec):
@@ -404,9 +404,11 @@ def build_look(photos, out, spec):
             return None
         a = np.array(p[1])[..., ::-1]
         glare = dial_texture.bezel_glare(a, face["bezel_circle"], face["dial_circle"]) if face["bezel"] == "printed_dark" else 0
-        small = face["dial_circle"][2] < 200
+        small = face["dial_circle"][2] < 260
         # .2: the case, lugs and strap can't be measured on it
-        return round(glare, 1) + .5 * small + .2 * (not face["edge"]), p, face
+        m, (x, y), r = face["mask"], face["bezel_circle"][:2], face["bezel_circle"][2]
+        strap = m is not None and int(y + 1.7 * r) < len(m) and m[int(y + 1.7 * r), int(x)]  # a head without its strap tells less
+        return round(glare, 1) + .5 * small + .2 * (not face["edge"]) + .1 * (not strap), p, face
     out.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(4) as ex:
         seen = [x for x in ex.map(look_at, photos) if x]
@@ -426,6 +428,8 @@ def build_look(photos, out, spec):
                     dial_texture.build_face(out / "product.jpg", out, spec, face)
                 if check_design(img, out, spec):
                     try:
+                        if face["mask"] is not None:
+                            cv2.imwrite(str(out / "mask.png"), face["mask"].astype(np.uint8) * 255)
                         photo_shape.apply(np.array(img)[..., ::-1].copy(), out, spec, face["bezel_circle"][:2], face["edge"], face["mask"])
                     except (ValueError, IndexError, cv2.error) as e:  # the watch is right without it, only less exact
                         print(f"warning: shape not measured: {e}")
@@ -646,6 +650,8 @@ def lookup(query, refresh=False, private=None):
         if spec["found"] and not photos and kind == "url":  # the pictures can't be downloaded, or don't show it: look at the page itself
             photos, more = pick_image(pictures_on(pages[0], name_of(spec, hint)), f"{hint} {spec['reference'] or ''}", spec["dial_color"])
             look = {k: look.get(k) or v for k, v in more.items()} if photos else look
+    if photos and spec["found"] and max(min(im.size) for _, im in photos) < 800:  # only small pictures here: look for sharper ones on the web
+        photos = (photos + find_photos(spec, hint)[0])[:6]
     times["claude"] = time.time() - t
     named = re.search(r"[a-z]{0,5}\d[a-z0-9.]{3,}", hint.split("/")[-1].lower().replace(" html", "")) if kind == "url" and not spec["found"] else None
     if named:  # the link leads to a list or an empty page (discontinued watch): look for the reference in its address instead

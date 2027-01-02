@@ -97,12 +97,41 @@ def measure(img, mask, c, r, spec):
         w = np.ones((1, int(.32 * r) | 1), np.uint8)
         x = cv2.morphologyEx(np.r_[x[w.size:0:-1], x, np.full(w.size, x[-1])].astype(np.float32)[None], cv2.MORPH_CLOSE, w)[0, w.size:-w.size]
         halves.append((y[-1], np.interp(np.linspace(0, 1, 48), (y - y[0]) / (y[-1] - y[0]), [np.median(x[max(0, i - 3):i + 4]) for i in range(len(x))])))
-    if not halves or (len(halves) == 2 and abs(halves[0][0] - halves[1][0]) > .25 * r):  # unequal when the camera stood a little low or high
+    if not halves:
+        return integrated(img, c, r, spec, px, d, [at(-1, d), at(1, d)]), px
+    if len(halves) == 2 and abs(halves[0][0] - halves[1][0]) > .25 * r:  # unequal when the camera stood a little low or high
         return {}, px
     tip = np.mean([h[0] for h in halves]) / px
     out = {"tip": round(float(tip), 2), "tips": tips, "lugs": [[round(float(a), 3), round(float(b), 3)] for a, b in
                                                   zip(np.linspace(d[0] / px, tip, 48), np.mean([h[1] for h in halves], 0) / px)]}
     return out, px
+
+
+def integrated(img, c, r, spec, px, d, sides):
+    """A case without free lugs that runs straight into its bracelet: no step in the outline. Returns {} if it is not one."""
+    with np.errstate(all="ignore"):
+        x = np.nanmean(np.array([a for s in sides for a in s]), 0) if all(np.isfinite(s[0]).sum() > r for s in sides) else None
+    free = sides[1][1 if spec.get("crown_side") == "left" else 0]
+    if x is None:
+        return {}
+    w = np.clip((.95 - d / r) / .2, 0, 1)
+    x = w * free + (1 - w) * x
+    if spec.get("lug_to_lug_mm") and "lug_to_lug_mm" not in spec.get("estimated_fields", []):
+        tip = spec["lug_to_lug_mm"] / 2 * px
+    else:  # the seam between case and bracelet: the strongest straight line across
+        g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (0, 0), 1).astype(np.float32)
+        half, e = int(.3 * r), np.abs(np.diff(g, axis=0))
+        k = np.arange(int(.93 * r), int(1.3 * r))
+        line = sum(np.percentile(e[np.clip(int(c[1]) + s * k, 0, len(e) - 1), int(c[0]) - half:int(c[0]) + half], 25, axis=1) for s in (-1, 1))
+        tip = float(k[np.argmax(line)])
+    if not .9 * r < tip < 1.45 * r:
+        return {}
+    at = lambda q: float(np.interp(q, d[np.isfinite(x)], x[np.isfinite(x)]))
+    if not .4 * r < at(tip) < .98 * r or at(tip + .08 * r) < .88 * at(tip) or 2 * at(tip) < .9 * spec["lug_width_mm"] * px:
+        return {}
+    t = np.linspace(d[0], tip, 48)
+    return {"tip": round(tip / px, 2), "tips": {1: tip, -1: tip}, "lugs": [[round(a / px, 3), round(at(a) / px, 3)] for a in t],
+            "band_mm": round(2 * at(tip + .03 * r) / px, 2)}
 
 
 def strap_picture(img, mask, c, r, tips, px, width_mm, slack=.2):
@@ -143,7 +172,9 @@ def strap_picture(img, mask, c, r, tips, px, width_mm, slack=.2):
     u = np.linspace(0, 1, W)[None]
     X = (c[0] - lo)[:, None] * (1 - u) + (c[0] + hi)[:, None] * u
     Y = np.repeat(yy[:, None], W, 1)
-    return cv2.remap(img, X.astype(np.float32), Y.astype(np.float32), cv2.INTER_CUBIC), n / px
+    wide = (l + q + .04 * r) / px  # mm, from the lugs on
+    widths = [[round(float(i / px), 1), round(float(wide[int(i)]), 2)] for i in np.linspace(0, n - 1, 8)]
+    return cv2.remap(img, X.astype(np.float32), Y.astype(np.float32), cv2.INTER_CUBIC), n / px, widths
 
 
 def surface(tex, mm_high, width_mm):
@@ -161,6 +192,57 @@ def surface(tex, mm_high, width_mm):
     return out.clip(0, 255).astype(np.uint8), "#%02x%02x%02x" % tuple(int(v) for v in mid[::-1])
 
 
+def links(tex, high):
+    """One to a few whole links of a bracelet, evenly lit -> (picture, mm it shows, repeats?)."""
+    H, W = tex.shape[:2]
+    mm = high / H
+    f = tex.astype(np.float32) + 1
+    y = f.mean(2)
+    # link length: how far the bracelet has to be moved along itself to match
+    e = cv2.GaussianBlur(np.abs(np.diff(y, axis=0)), (0, 0), sigmaX=6, sigmaY=max(.12 / mm, 1))
+    e -= cv2.blur(e, (1, int(8 / mm) | 1))
+    lags = np.arange(int(2.2 / mm), min(int(14 / mm), int(.6 * H)))
+    fit = np.array([float((e[k:] * e[:-k]).mean() / np.sqrt((e[k:] ** 2).mean() * (e[:-k] ** 2).mean())) for k in lags]) if len(lags) > 5 else np.array([0])
+    tall, best = H, int(np.argmax(fit))
+    repeat = fit[best] > .3
+    if repeat:
+        for part in (3, 2):  # a multiple fits as well: prefer the single link
+            k = int(round(lags[best] / part))
+            near = np.abs(lags - k) <= max(2, .04 * k)
+            if near.any() and fit[near].max() > .82 * fit[best]:
+                best = int(np.flatnonzero(near)[np.argmax(fit[near])])
+                break
+        p = int(lags[best])
+        tall = p * max(1, min(int(.94 * H) // p, 4))
+    base = cv2.GaussianBlur(y, (0, 0), sigmaX=.35 * W, sigmaY=6 / mm, borderType=cv2.BORDER_REFLECT)
+    out = f * (np.median(y) / base)[..., None] ** .8
+    level = float(np.median(out.mean(2)))
+    if level > 90:  # a metal's own colour; the render adds light and dark. Dark coatings stay as they are
+        out *= 186 / level
+    # gold links look almost white where the studio lamps hit them: give them their metal's colour back
+    soft = cv2.GaussianBlur(f, (0, 0), 1.2 / mm * .3)
+    warm = np.clip(((soft[..., 2] - soft[..., 0]) / soft[..., 2] - .12) / .12, 0, 1)
+    if (warm > .5).mean() > .08:
+        tone = metal_tone(tex[warm > .5])
+        tint = np.array({"rose": (.60, .72, 1), "yellow": (.50, .77, 1)}.get(tone, (1, 1, 1)), np.float32)
+        gold = out.max(2, keepdims=True) * tint
+        out = out * (1 - .8 * warm[..., None]) + .8 * warm[..., None] * gold
+    out = np.where(out > 215, 215 + (out - 215) * .4, out)
+    return out[:tall].clip(0, 255).astype(np.uint8), tall * mm, bool(repeat)
+
+
+def metal_tone(px):
+    """Name of the metal in these pixels (BGR) for watch_model.METALS, or None for steel."""
+    if len(px) < 30:
+        return None
+    b, g, r = np.median(px.astype(np.float32), 0)
+    if max(b, g, r) < 48:
+        return "black"
+    if (r - b) / max(r, 1) < .2:
+        return None
+    return "rose" if (g - b) / (r - b) < .48 else "yellow"
+
+
 def centre_tone(tex):
     """"gold" when only the middle links of a bracelet are gold, else None."""
     f = tex.astype(np.float32)
@@ -176,28 +258,41 @@ def apply(img, out, spec, c, r, mask=None):
     (out / "strap.png").unlink(missing_ok=True)
     spec.pop("shape", None)
     spec["strap"].pop("texture_mm", None)
-    spec["strap"].pop("centre", None)
+    for k in ("centre", "widths", "repeats"):
+        spec["strap"].pop(k, None)
     mask = silhouette(img) if mask is None else mask
     if mask is None or not r:
         return False
     m, px = measure(img, mask, c, r, spec)
     if m:
-        spec["shape"] = {"lugs": m["lugs"]}
+        spec["shape"] = {"lugs": m["lugs"]} | ({"integrated": True} if "band_mm" in m else {})
         if "lug_to_lug_mm" in spec.get("estimated_fields", []):
             spec["lug_to_lug_mm"] = round(2 * m["tip"], 1)
-    links = any(w in (spec["strap"].get("type") or "").lower() for w in BRACELETS)
-    got = strap_picture(img, mask, c, r, m.get("tips", {}), px, spec["lug_width_mm"], .35 if links else .2)
+    metal = any(w in (spec["strap"].get("type") or "").lower() for w in BRACELETS)
+    got = strap_picture(img, mask, c, r, m.get("tips", {}), px, m.get("band_mm") or spec["lug_width_mm"], .35 if metal else .2)
     if got:
-        tex, high = got
-        if links:
+        tex, high, widths = got
+        if max(w for _, w in widths) < 1.12 * (m.get("band_mm") or spec["lug_width_mm"]):
+            spec["strap"]["widths"] = widths
+        if metal:
             named = (spec["strap"].get("color") or "").lower()
             tone = centre_tone(tex) or ("gold" if "steel" in named and "gold" in named else None)
             if tone:
                 spec["strap"]["centre"] = tone
+            pic, high, repeats = links(tex, high)
+            cv2.imwrite(str(out / "strap.png"), pic)
+            spec["strap"] |= {"texture_mm": round(high, 2), "repeats": repeats}
         else:
             pic, colour = surface(tex, high, spec["lug_width_mm"])
             cv2.imwrite(str(out / "strap.png"), pic)
             spec["strap"] |= {"hex": colour, "texture_mm": round(high, 1)}
+    # crown: seen beside the case
+    y, x = np.mgrid[:len(mask), :mask.shape[1]]
+    side = (x - c[0]) * (-1 if spec.get("crown_side") == "left" else 1)
+    tone = metal_tone(img[mask & (side > 1.05 * r) & (side < 1.13 * r) & (np.abs(y - c[1]) < .06 * r)])
+    spec.setdefault("shape", {})
+    if tone:
+        spec["shape"]["crown"] = tone
     return bool(m)
 
 
@@ -206,7 +301,8 @@ if __name__ == "__main__":
     for d in map(Path, sys.argv[1:]):
         spec = json.loads((d / "spec.json").read_text())
         img = cv2.imread(str(d / "product.jpg"))
-        mask = silhouette(img) if img is not None else None
+        a = cv2.imread(str(d / "mask.png"), 0)
+        mask = a > 127 if a is not None else silhouette(img) if img is not None else None
         if mask is None:
             print(d.name, "no plain photo")
             continue

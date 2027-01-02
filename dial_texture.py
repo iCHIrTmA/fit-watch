@@ -240,9 +240,13 @@ def build_face(photo, out, spec, face):
     if face["bezel"] != "plain":
         b = cut(img, bezel)
         cv2.imwrite(str(out / "bezel.png"), clean_bezel(b, dial[2] / bezel[2]) if face["bezel"] == "printed_dark" else b)
+    import photo_shape
+    yy, xx = np.mgrid[:img.shape[0], :img.shape[1]]
+    rho = np.hypot(xx - bezel[0], yy - bezel[1])
+    tone = photo_shape.metal_tone(img[(rho > dial[2] + .35 * (bezel[2] - dial[2])) & (rho < .97 * bezel[2])]) if face["bezel"] in ("plain", "fluted") else None
     (out / "hands.json").write_text(json.dumps({"source": Path(photo).name, "main": [], "sub": []}))
     spec["face"] = {"dial_ratio": round(dial[2] / bezel[2], 4), "bezel": face["bezel"], "pushers": bool(face["pushers"]),
-                    "crown": face["crown"]}
+                    "crown": face["crown"]} | ({"tone": tone} if tone else {})
     return bezel, dial
 
 

@@ -253,11 +253,21 @@ says it is an example wrist. If the folder is empty, the app asks for a photo.
 - `photo_shape.py` measures the silhouette of a straight-on photo on a plain (or transparent) background: the true case edge (`measure_face` uses it, because
   crystal rings were taken for the bezel), the lug outline (`spec["shape"]["lugs"]`, built by `watch_model.measured_lug`) and the strap (`strap.png`, its colour
   in `strap.hex`; tiled by `photographed`). Two-tone bracelets: `strap.centre`. No plain photo: generic lugs and plain strap in the named colour, as before.
-  `python photo_shape.py data/watches/<dir>` adds it to a saved watch. Bracelets keep the generic three-piece links.
+  `python photo_shape.py data/watches/<dir>` adds it to a saved watch.
 - Photos: files named after the reference come first, files named after a sibling model are dropped (`own_photo`); SBGZ003J had got the face of SBGA415G. Up to 16 are
   fetched, 12 shown to Claude. Photos taken at an angle only help to describe the watch; they don't shape the 3D model.
 - A link that leads to a list page (discontinued watch) is searched for by the reference in its address. The photos overrule the text on "round".
 - Checked on all saved watches plus Tudor, NOMOS, IWC, Tissot, Longines and three Grand Seikos. Weak: Casio MDV-106 (slightly angled photo: bezel print uneven).
+
+### Metal bracelets and integrated cases (Jan 1)
+
+- Bracelets come from the photo too: `photo_shape.links` finds the link length, keeps one to four whole links as `strap.png` and the model repeats them as metal
+  (`link_metal`) on a band with the width and taper measured in mm (`strap.widths`). Without a plain photo: the generic three-piece links.
+- Integrated bracelets (Tissot PRX, `shape.integrated`): no step between lugs and strap, and the stated "lug width" (11 mm) is only the inner notch. The case is a solid slab as long
+  as the stated lug to lug, and the bracelet starts there at its measured width (24 mm).
+- `face.bezel` can be "fluted" (ridges or screws, from the photo); `face.tone` and `shape.crown` are metals that differ from the case. "white gold" is not yellow.
+- `mask.png` keeps a picture's exact outline. If the page has only pictures under 800 px, an image search adds sharper ones.
+- Limits: octagonal bezels (Royal Oak) get their screws and print but a round edge; Patek Nautilus is refused as not round.
 
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
