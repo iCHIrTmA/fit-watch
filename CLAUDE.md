@@ -247,6 +247,18 @@ says it is an example wrist. If the folder is empty, the app asks for a photo.
   `pinned`: the automatic one came from a 560 px photo, with a blob for the crescent and a dotted seconds hand. Now from the page's 1000 px front photo.
 - Known weakness of `dial_texture.build`: a blue logo can be taken for extra hands (it did here), and thin hand tips and specks stay in the texture.
 
+### Case, lugs and strap from the photo (Jan 1)
+
+- User's rule: the drawn watch must match the pasted product page for every brand, strap colour included.
+- `photo_shape.py` measures the silhouette of a straight-on photo on a plain (or transparent) background: the true case edge (`measure_face` uses it, because
+  crystal rings were taken for the bezel), the lug outline (`spec["shape"]["lugs"]`, built by `watch_model.measured_lug`) and the strap (`strap.png`, its colour
+  in `strap.hex`; tiled by `photographed`). Two-tone bracelets: `strap.centre`. No plain photo: generic lugs and plain strap in the named colour, as before.
+  `python photo_shape.py data/watches/<dir>` adds it to a saved watch. Bracelets keep the generic three-piece links.
+- Photos: files named after the reference come first, files named after a sibling model are dropped (`own_photo`); SBGZ003J had got the face of SBGA415G. Up to 16 are
+  fetched, 12 shown to Claude. Photos taken at an angle only help to describe the watch; they don't shape the 3D model.
+- A link that leads to a list page (discontinued watch) is searched for by the reference in its address. The photos overrule the text on "round".
+- Checked on all saved watches plus Tudor, NOMOS, IWC, Tissot, Longines and three Grand Seikos. Weak: Casio MDV-106 (slightly angled photo: bezel print uneven).
+
 ## 7. Wrist pose without a coin (riskiest part — test early)
 
 Goal: camera intrinsics + 4×4 pose of the watch frame + wrist proxy size, per photo.

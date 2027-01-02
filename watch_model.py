@@ -26,8 +26,8 @@ LUG = [(14, 2.9), (14, 7.95), (16.5, 7.9), (18.5, 7.55), (20.5, 6.85), (22.3, 5.
 CROWN = [(0, 19.95), (2.85, 19.95), (3.25, 20.15), (3.38, 20.5), (3.38, 21.55), (3.3, 21.95), (3.05, 22.4), (2.52, 22.77),
          (1.57, 23.0), (0, 23.08)]
 FLARE = .18  # mm of extra lug width per mm toward the case
-METALS = {"rose": (.72, .42, .30), "yellow": (.78, .56, .24), "gold": (.78, .56, .24), "bronze": (.45, .28, .14),
-          "black": (.03, .03, .032), "titanium": (.42, .41, .40)}
+METALS = {"white gold": (.68, .67, .65), "platinum": (.66, .66, .67), "rose": (.72, .42, .30), "yellow": (.78, .56, .24), "gold": (.78, .56, .24), "bronze": (.45, .28, .14),
+          "black": (.03, .03, .032), "steel": (.66, .66, .67), "titanium": (.42, .41, .40)}
 COLORS = {"black": (.0075, .0075, .008), "brown": (.06, .022, .009), "tan": (.25, .11, .04), "navy": (.006, .012, .04),
           "blue": (.01, .025, .09), "grey": (.09, .09, .09), "gray": (.09, .09, .09), "white": (.6, .6, .58),
           "green": (.012, .035, .016), "red": (.16, .01, .01), "beige": (.4, .3, .2), "cream": (.5, .44, .33),
@@ -104,6 +104,29 @@ def lug(poly_yz, sx, sy, inner, outer, tip, mat, bevel):
     f = [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1))]
     f += [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
     return add_mesh("lug", v, f, mat, 32, bevel=bevel)
+
+
+def measured_lug(outline, sx, sy, inner, half_l2l, R, H, lug_y, mat):
+    """Lug whose outer side follows the outline measured on the product photo; heights as in LUG."""
+    o = np.array(outline)
+    o[:, 0] *= half_l2l / o[-1, 0]
+    top = np.array([p for p in LUG if p[1] >= 3.95])[1:]
+    low = np.array([(14, 2.9), (18, 2.6), (20, 2.36), (22, 2.22), (23.45, 2.45), (23.92, 3.05), (24, 3.6)])
+    o = np.r_[[[0, o[0, 1]]], o]  # the side of the case runs into the lugs
+    edge = lambda y: np.interp(y, o[:, 0], o[:, 1])
+    ys = np.unique(np.r_[np.linspace(0, half_l2l - 1.2, 48), half_l2l - np.array([.8, .5, .3, .15, .05, 0])])
+    unit = lambda y: 14 + (y - lug_y(14)) * 10 / (lug_y(24) - lug_y(14))
+    v = []
+    for y in ys:
+        zt, zb = np.interp(unit(y), *top.T) * H, np.interp(unit(y), *low.T) * H
+        i = max(inner, np.sqrt(max((18.9 * R) ** 2 - y * y, 0)))  # never inside the dial opening
+        x = max(edge(y), i + .3)
+        c = min(.55 * R, .3 * (x - i))  # chamfer along the outer top edge
+        v += [(sx * i, sy * y, zb), (sx * i, sy * y, zt), (sx * (x - c), sy * y, zt), (sx * x, sy * y, zt - .8 * c), (sx * x, sy * y, zb + .3 * c), (sx * (x - .5 * c), sy * y, zb)]
+    m = 6
+    f = [(i * m + k, i * m + (k + 1) % m, (i + 1) * m + (k + 1) % m, (i + 1) * m + k) for i in range(len(ys) - 1) for k in range(m)]
+    f += [tuple(range(m)), tuple(range((len(ys) - 1) * m, len(ys) * m))]
+    return add_mesh("lug", v, f, mat, 30)
 
 
 def plate(name, polys, z0, z1, mat, edge=.035):
@@ -185,6 +208,24 @@ def leather(color):
     m.link(co.outputs["Object"], vo.inputs["Vector"])
     n = m.bump(m.ramp(vo.outputs["Distance"], 0, 1, 0, .5), .55, .10)
     m.bump(m.noise(.55, 7), .75, .55, n)
+    return m.m
+
+
+def photographed(png, like):
+    """The strap's own surface from the product photo: colour, scales or weave, stitches. Needs UVs (u across, v in pictures along)."""
+    kind = (like or "").lower()
+    gloss = (.34, .5) if not any(w in kind for w in ("fabric", "nylon", "nato", "canvas", "textile", "suede", "nubuck")) else (.8, .9)
+    m = Mat("strap_photo", Specular_IOR_Level=.2 if gloss[0] < .5 else .15)
+    im = m.node("TexImage")
+    im.image = bpy.data.images.load(str(Path(png).resolve()))
+    im.interpolation, im.extension = "Cubic", "MIRROR"
+    m.link(m.node("TexCoord").outputs["UV"], im.inputs["Vector"])
+    m.link(im.outputs[0], m.b.inputs["Base Color"])
+    m.link(m.ramp(m.noise(.8), *gloss), m.b.inputs["Roughness"])
+    grey = m.node("RGBToBW")
+    m.link(im.outputs[0], grey.inputs[0])
+    n = m.bump(m.ramp(grey.outputs[0], 0, 1, 0, .25), .35, .12)
+    m.bump(m.noise(.5, 5), .4, .4, n)
     return m.m
 
 
@@ -276,15 +317,16 @@ def strap_path(start_y, start_z, wrist, gap, end_deg=179.99, step=.35):
     return np.c_[np.interp(q, s, path[:, 0]), np.interp(q, s, path[:, 1])], q
 
 
-def build_strap(spec, scale, wrist):
+def build_strap(spec, scale, wrist, png=None):
     st = spec.get("strap") or {}
+    photo = bool(png and st.get("texture_mm") and Path(png).exists())
     color = linear(st["hex"]) if st.get("hex") else pick(COLORS, st.get("color"), COLORS["black"])
     woven = any(w in (st.get("type") or "").lower() for w in ("fabric", "nylon", "nato", "canvas", "textile", "woven"))
-    body = fabric(color) if woven else leather(color)
+    body = photographed(png, st.get("type")) if photo else fabric(color) if woven else leather(color)
     edge = Mat("strap_edge", Base_Color=tuple(c * .8 for c in color), Roughness=.28).m
     stitch = st.get("stitching")
     thread = None
-    if stitch and stitch.lower() not in ("none", "no"):
+    if not photo and stitch and stitch.lower() not in ("none", "no"):
         c = (.2, .2, .2) if any(w in stitch.lower() for w in ("white", "grey", "gray")) else pick(COLORS, stitch, (.2,) * 3)
         thread = Mat("thread", Base_Color=c, Roughness=.7).m
     lug_w = spec["lug_width_mm"]
@@ -337,7 +379,13 @@ def build_strap(spec, scale, wrist):
         faces += [tuple(range(m)), tuple(range((len(path) - 1) * m, len(path) * m))]
         mi += [1, 1]
         ob = add_mesh(f"strap{side}", verts, faces, [body, body if woven else edge], mat_index=mi)
-        if woven:
+        if photo:
+            uv = ob.data.uv_layers.new()
+            for loop in ob.data.loops:
+                i = loop.vertex_index // m
+                x = verts[loop.vertex_index][0]
+                uv.data[loop.index].uv = (.5 + x / width[i] * .97, 1 - s[i] / st["texture_mm"])  # the picture starts at the lugs
+        elif woven:
             uv = ob.data.uv_layers.new()
             for loop in ob.data.loops:
                 uv.data[loop.index].uv = (verts[loop.vertex_index][0], s[loop.vertex_index // m])
@@ -395,6 +443,8 @@ def build_bracelet(spec, scale, wrist, metal_color):
             a = max(d - pitch / 2, .2)
             link(side, -inner + seam / 2, inner - seam / 2, a, d + pitch / 2 - seam, True)
             d += pitch
+    if (spec.get("strap") or {}).get("centre") == "gold":  # two-tone
+        satin, steel = brushed("satin", tuple(.62 * c for c in METALS["steel"])), metal("links", tuple(.9 * c for c in METALS["gold"]))
     add_mesh("bracelet", verts, faces, [satin, steel], sharp=40, mat_index=mats)
 
     # solid end links fill the space between the lugs, from under the bezel to the first links
@@ -467,8 +517,12 @@ def build_watch(spec, watch_dir, wrist=None):
         planar_uv(lathe("bezel", P(top), bezel_material(png, face["bezel"]), 192, 38), 19.45 * R)
     inner = lw / 2 + .05
     outer = max(min(inner + 2.9 * R, .72 * 20.1 * R), inner + 1.6)
+    measured = (spec.get("shape") or {}).get("lugs")
     for sx in (1, -1):
         for sy in (1, -1):
+            if measured:
+                measured_lug(measured, sx, sy, inner, half_l2l, R, H, lug_y, steel)
+                continue
             lug([(lug_y(y), z * H) for y, z in LUG], sx, sy, inner, outer, half_l2l, steel, .75 * min(R, 1))
     for sy in (1, -1):
         lathe("bar", [(0, -inner - .5), (.75, -inner - .5), (.75, inner + .5), (0, inner + .5)], steel, 24, axis="x",
@@ -526,7 +580,7 @@ def build_watch(spec, watch_dir, wrist=None):
         c = (spec["strap"].get("color") or "").lower()
         build_bracelet(spec, scale, wrist or default_wrist(), pick(METALS, c, color))
     else:
-        build_strap(spec, scale, wrist or default_wrist())
+        build_strap(spec, scale, wrist or default_wrist(), watch_dir / "strap.png")
     return scale
 
 
